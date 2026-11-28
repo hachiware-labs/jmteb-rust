@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.94"
 description = "The JMTEB retrieval tasks as data: pinned Hugging Face files, a hash-checked cache, and corpus, queries and qrels in Rust"
 license = "MIT"
+repository = "https://github.com/hachiware-labs/jmteb-rust"
 readme = "README.md"
 keywords = ["jmteb", "mteb", "retrieval", "benchmark", "japanese"]
 categories = ["command-line-utilities", "science"]
