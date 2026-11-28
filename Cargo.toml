@@ -1,0 +1,31 @@
+[package]
+name = "jmteb-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "The JMTEB retrieval tasks as data: pinned Hugging Face files, a hash-checked cache, and corpus, queries and qrels in Rust"
+license = "MIT"
+readme = "README.md"
+keywords = ["jmteb", "mteb", "retrieval", "benchmark", "japanese"]
+categories = ["command-line-utilities", "science"]
+exclude = ["/target", "/.github"]
+
+[lib]
+name = "jmteb_rust"
+path = "src/lib.rs"
+
+[[bin]]
+name = "jmteb-rust"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "=4.6.10", features = ["derive"] }
+# Only the record reader and the codecs the Hugging Face files use; no arrow.
+parquet = { version = "=60.2.0", default-features = false, features = ["snap"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.11.2"
+ureq = "=3.5.2"
+
+[profile.release]
+strip = "symbols"
