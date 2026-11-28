@@ -1,5 +1,7 @@
 # jmteb-rust
 
+[English](README.en.md)
+
 JMTEB（Japanese Massive Text Embedding Benchmark）の検索タスクのデータを、Rust から使える形で提供するクレートです。
 
 - タスクごとに、Hugging Face にある MTEB の写しのリビジョン（コミット）とファイルの SHA-256 を固定しています。
@@ -8,33 +10,6 @@ JMTEB（Japanese Massive Text Embedding Benchmark）の検索タスクのデー�
 - 比べる相手として、公開されている値（ruri-v3-310m の nDCG@10・Recall@10・MRR@10）と出典をタスクの定義に持っています。
 
 検索の仕組みを作ること、検索結果を採点することはこのクレートの範囲外で、使う側が行います。採点の仕方は [examples/evaluate.rs](examples/evaluate.rs) に例があります。Python は要りません。
-
-<details>
-<summary>English</summary>
-
-jmteb-rust provides the retrieval tasks of JMTEB as data for Rust. Each task is pinned to a
-revision of its MTEB copy on Hugging Face and to the SHA-256 of every file. The files are
-cached outside your repository and read offline afterwards. Loading stops when a count of
-documents, queries or qrels differs from the definition. Each task also carries the published
-scores of `cl-nagoya/ruri-v3-310m` with their source. Building a search system and scoring
-it are up to you; [examples/evaluate.rs](examples/evaluate.rs) shows scoring that matches
-MTEB (pytrec_eval).
-
-```rust
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let tasks = jmteb_rust::tasks();
-    let task = jmteb_rust::find(&tasks, "JaGovFaqsRetrieval").ok_or("unknown task")?;
-    let data = jmteb_rust::Loader::new()?.load(task, "test")?;
-    // data.corpus, data.document_text(&doc), data.judged_queries(), data.relevance()
-    println!("{} documents", data.corpus.len());
-    Ok(())
-}
-```
-
-The CLI lists (`tasks`), downloads (`fetch`) and exports a split in the BEIR layout
-(`export`). Code is MIT; the data keeps its own license (CC BY 4.0, or MIT for MLDR).
-
-</details>
 
 ## タスク
 
