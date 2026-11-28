@@ -1,180 +1,15 @@
 //! From fetching to export, with small parquet files and no network.
 
+mod common;
+
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use common::{Column, Scratch, fill_cache, small_task, write_parquet};
+use jmteb_rust::Loader;
 use jmteb_rust::fetch::{self, Origin};
-use jmteb_rust::{FileRef, Join, Loader, Split, Task};
-use parquet::basic::Compression;
-use parquet::data_type::{ByteArray, ByteArrayType, Int64Type};
-use parquet::file::properties::WriterProperties;
-use parquet::file::writer::SerializedFileWriter;
-use parquet::schema::parser::parse_message_type;
-
-enum Column {
-    Text(&'static str, Vec<Option<&'static str>>),
-    Integer(&'static str, Vec<i64>),
-}
-
-/// Writes a parquet file with optional columns and Snappy, as the Hugging Face files are.
-fn write_parquet(path: &Path, columns: Vec<Column>) {
-    let fields: Vec<String> = columns
-        .iter()
-        .map(|column| match column {
-            Column::Text(name, _) => format!("OPTIONAL BYTE_ARRAY {name} (UTF8);"),
-            Column::Integer(name, _) => format!("OPTIONAL INT64 {name};"),
-        })
-        .collect();
-    let schema = Arc::new(
-        parse_message_type(&format!("message schema {{ {} }}", fields.join(" "))).unwrap(),
-    );
-    let properties = Arc::new(
-        WriterProperties::builder()
-            .set_compression(Compression::SNAPPY)
-            .build(),
-    );
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut writer =
-        SerializedFileWriter::new(File::create(path).unwrap(), schema, properties).unwrap();
-    let mut group = writer.next_row_group().unwrap();
-    for column in &columns {
-        let mut writer = group.next_column().unwrap().unwrap();
-        match column {
-            Column::Text(_, values) => {
-                let levels: Vec<i16> = values
-                    .iter()
-                    .map(|value| i16::from(value.is_some()))
-                    .collect();
-                let data: Vec<ByteArray> = values
-                    .iter()
-                    .flatten()
-                    .map(|value| ByteArray::from(*value))
-                    .collect();
-                writer
-                    .typed::<ByteArrayType>()
-                    .write_batch(&data, Some(&levels), None)
-                    .unwrap();
-            }
-            Column::Integer(_, values) => {
-                let levels = vec![1; values.len()];
-                writer
-                    .typed::<Int64Type>()
-                    .write_batch(values, Some(&levels), None)
-                    .unwrap();
-            }
-        }
-        writer.close().unwrap();
-    }
-    group.close().unwrap();
-    writer.close().unwrap();
-}
-
-/// A temporary folder of this test, removed when dropped.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "jmteb-rust-test-{}-{name}-{}",
-            std::process::id(),
-            COUNT.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Writes the three files of a small task into `dir` and returns a task definition for them.
-fn small_task(dir: &Path) -> Task {
-    let corpus = dir.join("corpus.parquet");
-    let queries = dir.join("queries.parquet");
-    let qrels = dir.join("qrels.parquet");
-    write_parquet(
-        &corpus,
-        vec![
-            Column::Text("_id", vec![Some("d1"), Some("d2"), Some("d3")]),
-            Column::Text(
-                "text",
-                vec![
-                    Some("住民票の取り方。"),
-                    Some("　本文だけ\n"),
-                    Some("税の話"),
-                ],
-            ),
-            Column::Text("title", vec![Some("住民票"), Some(""), None]),
-        ],
-    );
-    write_parquet(
-        &queries,
-        vec![
-            Column::Text("id", vec![Some("q1"), Some("q2"), Some("q3")]),
-            Column::Text(
-                "text",
-                vec![Some("住民票はどこで"), Some("税"), Some("判定のない質問")],
-            ),
-        ],
-    );
-    write_parquet(
-        &qrels,
-        vec![
-            Column::Text("query-id", vec![Some("q1"), Some("q1"), Some("q2")]),
-            Column::Text("corpus-id", vec![Some("d1"), Some("d2"), Some("d3")]),
-            Column::Integer("score", vec![2, 1, 1]),
-        ],
-    );
-    let file = |path: &Path, name: &str| FileRef {
-        path: format!("{name}/test-00000-of-00001.parquet"),
-        sha256: fetch::sha256_file(path).unwrap(),
-        size: fs::metadata(path).unwrap().len(),
-    };
-    Task {
-        name: "SmallRetrieval".to_owned(),
-        description: "試験用".to_owned(),
-        stage: 1,
-        repository: "test/SmallRetrieval".to_owned(),
-        revision: "0123456789abcdef0123456789abcdef01234567".to_owned(),
-        subset: None,
-        license: "CC-BY-4.0".to_owned(),
-        join: Join::TitleSpaceText,
-        expected_documents: 3,
-        splits: vec![Split {
-            name: "test".to_owned(),
-            corpus: file(&corpus, "corpus"),
-            queries: file(&queries, "queries"),
-            qrels: file(&qrels, "qrels"),
-            expected_queries: 3,
-            expected_qrels: 3,
-        }],
-        verifiable: true,
-        public: vec![],
-    }
-}
-
-/// Copies the source files of `task` into the cache layout, as a download would leave them.
-fn fill_cache(cache: &Path, source: &Path, task: &Task) {
-    let split = &task.splits[0];
-    for (file, name) in [
-        (&split.corpus, "corpus.parquet"),
-        (&split.queries, "queries.parquet"),
-        (&split.qrels, "qrels.parquet"),
-    ] {
-        let target = fetch::cached_path(cache, task, file);
-        fs::create_dir_all(target.parent().unwrap()).unwrap();
-        fs::copy(source.join(name), target).unwrap();
-    }
-}
 
 #[test]
 fn loads_a_split_from_the_cache_without_the_network() {
@@ -426,4 +261,31 @@ fn exports_the_beir_layout() {
 
     let error = jmteb_rust::beir::write(&task, &data, &output).unwrap_err();
     assert!(error.message().ends_with("is not empty."), "{error}");
+}
+
+#[test]
+fn reuses_a_cached_file_with_the_same_hash() {
+    let scratch = Scratch::new("reuse");
+    let source = scratch.0.join("source");
+    let mut task = small_task(&source);
+    // A second split whose corpus is the same file under another path, as in MLDR.
+    let mut dev = task.splits[0].clone();
+    dev.name = "dev".to_owned();
+    dev.corpus.path = "corpus/dev-00000-of-00001.parquet".to_owned();
+    task.splits.insert(0, dev);
+    let cache = scratch.0.join("cache");
+    let test = task.splits[1].clone();
+    let mut only_test = task.clone();
+    only_test.splits = vec![test];
+    fill_cache(&cache, &source, &only_test);
+
+    let corpus = &task.splits[0].corpus;
+    let (path, origin) = fetch::ensure(&cache, "http://127.0.0.1:9", &task, corpus, true).unwrap();
+    assert_eq!(origin, Origin::Reused);
+    assert_eq!(fetch::sha256_file(&path).unwrap(), corpus.sha256);
+    let data = Loader::with_cache(&cache)
+        .offline(true)
+        .load(&task, "dev")
+        .unwrap();
+    assert_eq!(data.corpus.len(), 3);
 }

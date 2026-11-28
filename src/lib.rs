@@ -1,34 +1,58 @@
-//! The retrieval tasks of JMTEB (Japanese Massive Text Embedding Benchmark) as data.
+//! The retrieval tasks of JMTEB (Japanese Massive Text Embedding Benchmark), evaluated in Rust the
+//! way JMTEB evaluates them, through an interface a search library implements.
 //!
-//! The crate fixes each task to a revision of its Hugging Face files, downloads them into a
-//! cache outside the repository, checks their SHA-256 and row counts, and returns the corpus,
-//! queries and qrels. Building a search system over the corpus and scoring it are left to the
-//! caller.
+//! The crate holds what JMTEB defines: the tasks, their pinned and checked data, the scoring of
+//! MTEB ([`metrics`]) and the result files of JMTEB v2. The search system is injected: a RAG
+//! library implements [`Retriever`] with its own models, indexes and prompts, and passes it to
+//! an [`Evaluator`]. Where the data comes from ([`Source`]) and what happens with the results
+//! ([`Observer`]) are injected the same way.
 //!
 //! ```no_run
-//! let loader = jmteb_rust::Loader::new()?;
-//! let tasks = jmteb_rust::tasks();
-//! let task = jmteb_rust::find(&tasks, "JaGovFaqsRetrieval").unwrap();
-//! let data = loader.load(task, "test")?;
-//! for document in &data.corpus {
-//!     let _text = data.document_text(document);
+//! use jmteb_rust::evaluate::BoxError;
+//! use jmteb_rust::observers::{JmtebFiles, Progress};
+//! use jmteb_rust::{Doc, Evaluator, Retriever, Task, get_tasks};
+//!
+//! /// The search system of your library.
+//! struct MySearch;
+//!
+//! impl Retriever for MySearch {
+//!     fn index(&mut self, _task: &Task, _documents: &[Doc<'_>]) -> Result<(), BoxError> {
+//!         Ok(())
+//!     }
+//!     fn search(&mut self, _query: &str, _k: usize) -> Result<Vec<String>, BoxError> {
+//!         Ok(Vec::new())
+//!     }
 //! }
-//! let _relevance = data.relevance();
+//!
+//! let results = Evaluator::new(get_tasks(&["NLPJournalTitleAbsRetrieval.V2"])?)
+//!     .observe(Progress::stderr())
+//!     .observe(JmtebFiles::new("results/my-search"))
+//!     .run(&mut MySearch)?;
+//! println!("{}", results.table());
 //! # Ok::<(), jmteb_rust::Error>(())
 //! ```
+//!
+//! [`Loader`] returns the corpus, queries and qrels alone, for scoring of your own.
 
 #![warn(missing_docs)]
 
 pub mod beir;
 pub mod dataset;
 pub mod error;
+pub mod evaluate;
 pub mod fetch;
+pub mod metrics;
+pub mod observers;
 pub mod task;
 
 use std::path::{Path, PathBuf};
 
 pub use dataset::{Dataset, Document, Qrel, Query, SourceFile};
 pub use error::{Error, Result};
+pub use evaluate::{
+    Doc, Evaluator, Observer, QueryResult, Results, Retriever, Source, TaskResult, get_task,
+    get_tasks, get_tasks_of_stage,
+};
 pub use task::{FileRef, Join, PublicValue, Split, Task, find};
 
 /// Every task the crate knows, in the order of the requirements.

@@ -99,9 +99,14 @@ pub struct Task {
     pub expected_documents: usize,
     /// The splits, in the order `dev`, `test`.
     pub splits: Vec<Split>,
-    /// Whether every document is short enough to fit in one chunk of a typical RAG system,
-    /// so that a search with the embedding model alone can reproduce the published value and
-    /// check the measurement itself.
+    /// The split JMTEB v2 reports: `dev` for MLDR, `test` for the others. [`Evaluator`]
+    /// evaluates it unless told otherwise.
+    ///
+    /// [`Evaluator`]: crate::Evaluator
+    pub default_split: String,
+    /// Whether nearly every document fits in one chunk of a typical RAG system (about 97% are
+    /// 800 characters or shorter). A RAG system that chunks its documents then searches them
+    /// as the published values did, so its measurement can be checked against them.
     pub verifiable: bool,
     /// The published values, one for each split that has one.
     pub public: Vec<PublicValue>,
@@ -200,7 +205,8 @@ fn nlp_journal(task: NlpJournal) -> Task {
             expected_queries: 510,
             expected_qrels: 510,
         }],
-        verifiable: task.name != "NLPJournalAbsArticleRetrieval.V2",
+        default_split: "test".to_owned(),
+        verifiable: task.name == "NLPJournalTitleAbsRetrieval.V2",
         public: vec![ruri(task.name, "test", task.revision, task.scores)],
     }
 }
@@ -312,6 +318,7 @@ pub fn builtin() -> Vec<Task> {
                 expected_queries: 2_048,
                 expected_qrels: 2_048,
             }],
+            default_split: "test".to_owned(),
             verifiable: true,
             public: vec![ruri(
                 "JaGovFaqsRetrieval",
@@ -364,6 +371,7 @@ pub fn builtin() -> Vec<Task> {
                     expected_qrels: 200,
                 },
             ],
+            default_split: "dev".to_owned(),
             verifiable: false,
             public: vec![
                 ruri(
@@ -410,6 +418,7 @@ pub fn builtin() -> Vec<Task> {
                 expected_queries: 2_312,
                 expected_qrels: 2_312,
             }],
+            default_split: "test".to_owned(),
             verifiable: false,
             public: vec![ruri(
                 "MintakaRetrieval",
@@ -478,12 +487,7 @@ mod tests {
             .collect();
         assert_eq!(
             verifiable,
-            [
-                "NLPJournalTitleAbsRetrieval.V2",
-                "NLPJournalTitleIntroRetrieval.V2",
-                "NLPJournalAbsIntroRetrieval.V2",
-                "JaGovFaqsRetrieval"
-            ]
+            ["NLPJournalTitleAbsRetrieval.V2", "JaGovFaqsRetrieval"]
         );
     }
 
@@ -501,6 +505,10 @@ mod tests {
         assert!(find(&tasks, "JaQuAD").is_none());
         let task = find(&tasks, "MultiLongDocRetrieval").unwrap();
         assert_eq!(task.split_names(), ["dev", "test"]);
+        assert_eq!(task.default_split, "dev");
+        for task in &tasks {
+            assert!(task.split(&task.default_split).is_some(), "{}", task.name);
+        }
         assert_eq!(
             task.url("https://huggingface.co/", &task.splits[1].qrels),
             "https://huggingface.co/datasets/mteb/MultiLongDocRetrieval/resolve/837028901907a7d419b4ab906f28e011ce1cc824/ja-qrels/test-00000-of-00001.parquet"

@@ -3,7 +3,7 @@ name = "jmteb-rust"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
-description = "The JMTEB retrieval tasks as data: pinned Hugging Face files, a hash-checked cache, and corpus, queries and qrels in Rust"
+description = "Evaluate any search system on the JMTEB retrieval tasks in Rust: implement one trait, and get the scoring of MTEB and the result files of JMTEB"
 license = "MIT"
 repository = "https://github.com/hachiware-labs/jmteb-rust"
 readme = "README.md"
@@ -30,7 +30,3 @@ ureq = "=3.5.2"
 
 [profile.release]
 strip = "symbols"
-
-[[example]]
-name = "evaluate"
-test = true

@@ -2,35 +2,152 @@
 
 [English](README.en.md)
 
-JMTEB（Japanese Massive Text Embedding Benchmark）の検索タスクのデータを、Rust から使える形で提供するクレートです。
+JMTEB（Japanese Massive Text Embedding Benchmark）の検索タスクで、どんな検索の仕組みでも評価できるようにするクレートです。評価の仕組みは JMTEB と同じで、検索の仕組みは外から注入します。
 
-- タスクごとに、Hugging Face にある MTEB の写しのリビジョン（コミット）とファイルの SHA-256 を固定しています。
-- 取得したファイルはリポジトリの外のキャッシュに置きます。2回目からはキャッシュを使い、ネットワークなしでも読めます。
-- 読んだ文書・質問・正解の件数がタスクの定義と違えば、止めて理由を返します。
-- 比べる相手として、公開されている値（ruri-v3-310m の nDCG@10・Recall@10・MRR@10）と出典をタスクの定義に持っています。
+- jmteb-rust が提供するのは、`Retriever` という I/F と、JMTEB の評価そのものです。評価とは、タスクの定義、データ、MTEB と同じ採点、JMTEB v2 と同じ結果のファイルを指します。
+- RAG を作るライブラリは、自分のモデル・索引・プロンプトを使って `Retriever` を実装し、`Evaluator` に渡します。jmteb-rust は、検索の中身を知りません。
+- データの出どころ（`Source`）と結果の出し先（`Observer`）も、同じく注入できます。
+- データは、Hugging Face にある MTEB の写しのリビジョンとファイルの SHA-256 に固定しています。取得したファイルはリポジトリの外のキャッシュに置き、2回目からはネットワークなしで読めます。件数がタスクの定義と違えば、止めて理由を返します。
+- 比べる相手として、公開されている ruri-v3-310m の値と出典をタスクの定義に持っています。
 
-検索の仕組みを作ること、検索結果を採点することはこのクレートの範囲外で、使う側が行います。採点の仕方は [examples/evaluate.rs](examples/evaluate.rs) に例があります。Python は要りません。
+Python は要りません。
+
+## 何を提供し、何を注入するか
+
+| | 持つ側 | 中身 |
+| --- | --- | --- |
+| タスク・データ | jmteb-rust | 7つの検索タスク。リビジョン・ハッシュ・件数を固定し、確かめる |
+| 採点 | jmteb-rust | MTEB（pytrec_eval）と同じ nDCG・MAP・Recall・Precision・MRR |
+| 評価の流れ | jmteb-rust | `Evaluator`：読み込み → 索引 → 正解のある質問をすべて検索 → 採点 → 通知 |
+| 検索の仕組み | 使う側 | `Retriever` を実装する。モデル・索引・プロンプト・チャンクの切り方などはすべて使う側のもの |
+| データの出どころ | 使う側（既定は `Loader`） | `Source` を実装すれば差し替えられる |
+| 結果の出し先 | 使う側（付属の実装あり） | `Observer` を実装する。付属の `JmtebFiles`（JMTEB v2 の保存の形）と `Progress`（進み具合の表示）を使ってもよい |
+
+JMTEB v2 との対応は次のとおりです。
+
+| JMTEB v2（Python） | jmteb-rust |
+| --- | --- |
+| `JMTEBModel`（評価するもの） | `Retriever` を実装したもの |
+| `get_jmteb_tasks(task_names=[...])` | `get_tasks(&[...])` |
+| `get_task_by_name("...")` | `get_task("...")` |
+| `JMTEBV2Evaluator(model, tasks, save_path).run()` | `Evaluator::new(tasks).observe(JmtebFiles::new(save_path)).run(&mut retriever)` |
+| `<save_path>/<Task>.json`・`summary.json` | `JmtebFiles` が同じ形で書く |
+
+JMTEB は分類・クラスタリング・STS・並べ替えも含みますが、このクレートは検索のタスクだけを扱います。
+
+## 使い方
+
+```rust
+use jmteb_rust::evaluate::BoxError;
+use jmteb_rust::observers::{JmtebFiles, Progress};
+use jmteb_rust::{Doc, Evaluator, Retriever, Task, get_tasks};
+
+/// 自分のライブラリの検索の仕組み。
+struct MySearch;
+
+impl Retriever for MySearch {
+    fn index(&mut self, task: &Task, documents: &[Doc<'_>]) -> Result<(), BoxError> {
+        // doc.id と doc.text（題と本文をつないだもの）を索引に入れる。タスクごとに1回呼ばれる。
+        // task を見て、プロンプトなどの設定をタスクごとに変えてもよい。
+        Ok(())
+    }
+    fn search(&mut self, query: &str, k: usize) -> Result<Vec<String>, BoxError> {
+        // 文書の ID を、良い順に k 件まで。
+        Ok(Vec::new())
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let results = Evaluator::new(get_tasks(&["JaGovFaqsRetrieval"])?)
+        .observe(Progress::stderr())
+        .observe(JmtebFiles::new("results/my-search"))
+        .run(&mut MySearch)?;
+    print!("{}", results.table());
+    Ok(())
+}
+```
+
+- チャンクを返す仕組みなら、チャンクの属する文書の ID を返してください。同じ ID の2件目以降は除いてから採点します。文書の ID でないものを返すと止まります。
+- `search_batch` を上書きすると、まとめて、あるいは並列に検索できます。埋め込みモデルなら、質問をまとめて埋め込めます。
+- 例が2つあります。
+  - [examples/bm25.rs](examples/bm25.rs)：文字の2文字組（bigram）の BM25。
+  - [examples/ollama.rs](examples/ollama.rs)：Ollama の埋め込みモデルと、総当たりのコサイン検索。RAG ライブラリが自分のモデルと索引を `Retriever` で包むときの見本です。
 
 ## タスク
 
 | 段階 | タスク | 文書 | 質問 | 中身 | ruri-v3-310m nDCG@10 | ライセンス |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | `NLPJournalTitleAbsRetrieval.V2` ✓ | 637 | test 510 | 論文の題から概要を探す | 0.97848 | CC BY 4.0 |
-| 1 | `NLPJournalTitleIntroRetrieval.V2` ✓ | 637 | test 510 | 題から序論を探す | 0.96532 | CC BY 4.0 |
-| 1 | `NLPJournalAbsIntroRetrieval.V2` ✓ | 637 | test 510 | 概要から序論を探す | 0.99076 | CC BY 4.0 |
+| 1 | `NLPJournalTitleIntroRetrieval.V2` | 637 | test 510 | 題から序論を探す | 0.96532 | CC BY 4.0 |
+| 1 | `NLPJournalAbsIntroRetrieval.V2` | 637 | test 510 | 概要から序論を探す | 0.99076 | CC BY 4.0 |
 | 1 | `NLPJournalAbsArticleRetrieval.V2` | 637 | test 510 | 概要から本文を探す | 0.99587 | CC BY 4.0 |
 | 1 | `JaGovFaqsRetrieval` ✓ | 22,794 | test 2,048 | 行政の FAQ。質問から回答を探す | 0.77257 | CC BY 4.0 |
-| 2 | `MultiLongDocRetrieval`（`ja`） | 10,000 | dev 200 / test 200 | 長い文書 | dev 0.44195 / test 0.43662 | MIT |
+| 2 | `MultiLongDocRetrieval`（`ja`） | 10,000 | **dev 200** / test 200 | 長い文書 | dev 0.44195 / test 0.43662 | MIT |
 | 2 | `MintakaRetrieval`（`ja`） | 1,592 | test 2,312 | 知識の質問 | 0.33530 | CC BY 4.0 |
 
-- **段階**（`Task::stage`）は、扱う費用による分け方です。1は文書が短く数分で回せる5タスク、2は長い文書（MLDR）と知識の質問（Mintaka）です。
-- **✓**（`Task::verifiable`）は、文書が短く、ふつうの RAG のチャンク1つに収まるタスクです。埋め込みモデルだけで検索すれば公開値を再現できるはずなので、自分の測り方が正しいかを確かめるのに使えます。
-- 件数は、2026年11月28日に固定したリビジョンで確かめた値です。JMTEB v1（sbintuitions のデータ）とは、JaGovFaqs の質問の件数（v1 は3,420問）や Mintaka の文書の件数が違います。v1 の値と並べるときは、件数が違うことを書き添えてください。
-- `MultiLongDocRetrieval` は、公開値を測ったときのリビジョン（`8370289…`）に固定しています。現在の main と ja のファイルは同じです。
+- **段階**（`Task::stage`）は、扱う費用による分け方です。1は文書が短く数分で回せる5タスク、2は長い文書（MLDR）と知識の質問（Mintaka）です。`get_tasks_of_stage(1)` で取れます。
+- **✓**（`Task::verifiable`）は、文書のほとんど（約97%）が800字以下で、ふつうの RAG のチャンク1つに収まるタスクです。チャンクに分ける RAG でも、公開値と同じ条件で文書を探すことになるので、自分の測り方が正しいかを確かめるのに使えます。
+- **太字の分割**は、`Evaluator` が既定で評価する分割（`Task::default_split`）です。JMTEB v2 に合わせ、MLDR は dev、ほかは test です。
+- 件数は、2026年11月28日に固定したリビジョンで確かめた値です。
+
+## タスクの特色
+
+数は、固定したリビジョンのデータをこのクレートで読んで数えたものです（MLDR の質問は test）。「重なり」は、質問の文字2文字組のうち、正解の文書にも現れるものの割合の平均です。高いほど、キーワード検索で見つけやすくなります。
+
+| タスク | 質問 → 正解の文書 | 文書の長さ（中央値） | 800字を超える文書 | 質問の長さ（中央値） | 重なり |
+| --- | --- | --- | --- | --- | --- |
+| `NLPJournalTitleAbsRetrieval.V2` | 論文の題 → 概要 | 436字 | 22 / 637 | 27字 | 0.71 |
+| `NLPJournalTitleIntroRetrieval.V2` | 論文の題 → 序論 | 1,990字 | 611 / 637 | 27字 | 0.80 |
+| `NLPJournalAbsIntroRetrieval.V2` | 概要 → 序論 | 1,990字 | 611 / 637 | 445字 | 0.66 |
+| `NLPJournalAbsArticleRetrieval.V2` | 概要 → 本文（LaTeX の記法を含む） | 26,570字 | 637 / 637 | 445字 | 0.90 |
+| `JaGovFaqsRetrieval` | 官公庁の FAQ の質問 → 回答 | 147字 | 530 / 22,794 | 43字 | 0.40 |
+| `MultiLongDocRetrieval` | GPT-3.5 が記事の段落から作った質問 → Wikipedia などの長い記事 | 13,070字 | 10,000 / 10,000 | 45字 | 0.71 |
+| `MintakaRetrieval` | 知識の質問（英語から翻訳） → 答えの名前（例「マーク・トウェイン」） | 9字 | 0 / 1,592 | 28字 | 0.04 |
+
+- **NLP Journal（4タスク）：** 言語処理学会の論文誌の題・概要・序論・本文を入れ替えたものです。正解は質問と同じ論文の別の部分なので、言葉の重なりが大きく、どの手法でも高い値が出ます。
+- **JaGovFaqs：** 官公庁のサイトの FAQ から作られ、質問と回答の言い回しが違うことが多いタスクです（重なり0.40）。文書が2万件余りと多く、意味で探す力の差が出ます。
+- **MultiLongDocRetrieval（MLDR）：** 長い記事（中央値1.3万字）のどこか一段落から質問が作られています。記事全体を1つの埋め込みにすると、その段落が薄まったり、最大長で切られたりします。チャンクの切り方や、キーワード検索との組み合わせの差がいちばん出るタスクです。
+- **Mintaka：** 文書は答えの名前だけ（中央値9字）で、質問との言葉の重なりはほとんどありません。検索というより、モデルが持つ知識を測るタスクで、ふつうの RAG の文書検索とは性質が違います。
+- どのタスクにも題（title）の欄はありません。文書は本文だけです。
+
+## 参考スコア
+
+自分の RAG の nDCG@10 を、同じタスク・同じ分割の値と並べてください。
+
+モデルの値は [embeddings-benchmark/results](https://github.com/embeddings-benchmark/results)（コミット `087cf65`）から、**このクレートと同じデータのリビジョンで測られたものだけ**を取りました。「—」は、同じリビジョンの値がないことを示します（古いリビジョンの値は、件数が違うことがあるので載せていません）。
+
+| モデル（nDCG@10） | TitleAbs | TitleIntro | AbsIntro | AbsArticle | JaGovFaqs | MLDR dev | MLDR test | Mintaka |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 文字2文字組の BM25（[examples/bm25.rs](examples/bm25.rs)、このクレートで測定） | 0.966 | 0.959 | 0.990 | 0.998 | 0.607 | 0.609 | — | 0.159 |
+| `intfloat/multilingual-e5-small` | 0.944 | 0.746 | 0.842 | 0.840 | — | — | — | — |
+| `intfloat/multilingual-e5-base` | 0.949 | 0.748 | 0.841 | 0.836 | — | — | — | — |
+| `intfloat/multilingual-e5-large` | 0.953 | 0.726 | 0.860 | 0.834 | 0.724 | — | — | 0.265 |
+| `BAAI/bge-m3` | 0.959 | 0.916 | 0.971 | 0.953 | 0.707 | 0.494 | 0.513 | 0.215 |
+| `cl-nagoya/ruri-v3-30m` | 0.975 | 0.954 | 0.991 | 0.989 | 0.724 | 0.460 | 0.465 | 0.284 |
+| `cl-nagoya/ruri-v3-70m` | 0.970 | 0.962 | 0.986 | 0.990 | 0.746 | 0.439 | 0.439 | 0.297 |
+| `cl-nagoya/ruri-v3-130m` | 0.981 | 0.964 | 0.989 | 0.996 | 0.773 | 0.456 | 0.457 | 0.328 |
+| `cl-nagoya/ruri-v3-310m` | 0.978 | 0.965 | 0.991 | 0.996 | 0.773 | 0.442 | 0.437 | 0.335 |
+| `sbintuitions/sarashina-embedding-v1-1b` | 0.969 | 0.966 | 0.992 | 0.992 | 0.722 | 0.337 | 0.347 | 0.402 |
+| `sbintuitions/sarashina-embedding-v2-1b` | 0.980 | 0.978 | 0.995 | 0.986 | 0.756 | 0.448 | 0.458 | 0.436 |
+| `Qwen/Qwen3-Embedding-0.6B` | 0.952 | 0.928 | 0.983 | 0.995 | 0.678 | — | — | 0.253 |
+| `Qwen/Qwen3-Embedding-4B` | 0.979 | 0.966 | 0.990 | 0.995 | 0.683 | — | — | 0.528 |
+| `Qwen/Qwen3-Embedding-8B` | 0.969 | 0.961 | 0.990 | 0.996 | 0.731 | — | — | 0.604 |
+| `mteb/baseline-bm25s`（MTEB の基準。語を空白で切る） | 0.079 | 0.085 | 0.695 | 0.831 | 0.126 | 0.133 | 0.113 | 0.038 |
+
+読み方は次のとおりです。
+
+- **NLP Journal の4タスクは、ほぼ飽和しています。** 文字2文字組の BM25 でも 0.96〜1.00 で、強いモデルとの差は 0.02 以下です。手法の良し悪しはほとんど分かりませんが、ここで大きく下がるなら、文書の取り込みや ID の返し方に誤りがある見込みが高いです。
+- **差が出るのは JaGovFaqs・MLDR・Mintaka です。**
+  - JaGovFaqs：BM25 は 0.61、強い埋め込みは 0.73〜0.77 です。
+  - MLDR：文字2文字組の BM25（0.61）が、どの埋め込みモデル（0.34〜0.51）よりも高い値です。
+  - Mintaka：おおむね大きなモデルほど高くなります（Qwen3-Embedding-8B 0.60、ruri-v3-310m 0.34、BM25 0.16）。
+- **MLDR は、RAG の作りを比べるのにいちばん向いています。** 埋め込みだけ、キーワードだけ、両方の組み合わせ、チャンクの大きさの違いがはっきり値に出ます。ただし、JMTEB v2 と比べるなら dev が評価の分割になるので、調整には使わないでください（[分割の選び方と、調整に使うデータ](#分割の選び方と調整に使うデータ)）。
+- **MTEB の基準の `bm25s` は、日本語では参考になりません。** 語を空白で切るため、日本語の文がほぼ1語になります。日本語のキーワード検索の目安には、文字2文字組の BM25 か、形態素解析を使う BM25 を使ってください。
+- **JMTEB の公式の表（v1）とは比べないでください。** [JMTEB のリーダーボード](https://github.com/sbintuitions/JMTEB/blob/main/leaderboard.md)の値は v1 のデータで測られていて、件数が違うタスクがあります。
 
 ## 入れ方
 
-Rust 1.94 以降（edition 2024）が要ります。crates.io に公開するまでは、GitHub から入れてください。
+Rust 1.94 以降（edition 2024）が要ります。crates.io に公開するまでは、GitHub から入れてください。評価だけに使うなら、`[dev-dependencies]` に入れれば足ります。
 
 ```toml
 [dev-dependencies]
@@ -43,68 +160,108 @@ cargo install --git https://github.com/hachiware-labs/jmteb-rust
 
 crates.io に公開したあとは、`jmteb-rust = "0.1"` と `cargo install jmteb-rust` で入ります。
 
-## ライブラリとして使う
+## Evaluator の設定
+
+| メソッド | 既定 | 意味 |
+| --- | --- | --- |
+| `observe(observer)` | なし | 各タスクの始まりと結果を知らせる。何度でも足せる |
+| `source(source)` | `Loader::new()` | データの出どころ。キャッシュの場所やオフラインを指定した `Loader` や、自前の `Source` |
+| `split(name)` | タスクごとの既定 | すべてのタスクでこの分割を評価する |
+| `top_k(n)` | 100 | 質問ごとに `search` に求める文書の数。@100 までの値に要る |
+
+### 付属の Observer
+
+| 型 | 中身 |
+| --- | --- |
+| `JmtebFiles::new(dir)` | JMTEB v2 の `save_path` と同じ形で保存する。`<Task>.json` は MTEB の結果の形で、`scores.<split>[0]` に `main_score`・`ndcg_at_10` などが入る（同じファイルの、ほかの分割の値は残す）。`summary.json` は JMTEB v2 の形で、`Retrieval.<Task>` に `main_metric`・`main_score`（百分率）・`eval_time (s)` が入る（ほかの項目は残す） |
+| `Progress::stderr()`・`Progress::to(writer)` | タスクの始まりと終わりに1行ずつ書く |
+
+自分の形で保存したり、ほかの仕組みへ送ったりするときは、`Observer` を実装します（`started` と `finished`）。
+
+### データの出どころ（Source）
+
+既定では `Loader` が、固定したリビジョンのデータをキャッシュから読みます（なければ取得）。別の場所に置いたデータで評価したいときは、`Source` を実装して `source(..)` に渡します。
+
+## 結果
+
+`run` は `Results` を返します。タスクごとの `TaskResult` は、次を持ちます。
+
+- `scores`：平均の値
+- `main_score`：主な値（nDCG@10）
+- `queries`：質問ごとの値と上位10件
+- `public`：公開値。差は `difference_from_public()` で得られる
+
+`Results::table()` は、公開値と並べた Markdown の表を返します。
+
+## 採点
+
+採点は MTEB と同じです。nDCG・MAP・Recall・Precision は pytrec_eval（trec_eval）の定義で、MRR は MTEB の定義です。それぞれ k = 1, 3, 5, 10, 20, 100 で出し、名前も MTEB と同じ（`ndcg_at_10` など）です。採点だけを使いたいときは `jmteb_rust::metrics` を呼べます。
+
+| 値 | 計算の仕方 |
+| --- | --- |
+| nDCG@k | 上位 k 件の、関連度 × 1 / log2(順位 + 1) の和を、理想の並びでの値で割る。利得は関連度そのもの（2^関連度 − 1 ではない） |
+| MAP@k | 上位 k 件で関連する文書が現れるたびの Precision の和を、関連する文書の数で割る |
+| Recall@k | 関連度が0より大きい文書のうち、上位 k 件に入った割合 |
+| Precision@k | 上位 k 件のうち関連する文書の数を k で割る（返した件数が k より少なくても k で割る） |
+| MRR@k | 上位 k 件で最初に現れた関連する文書の順位の逆数。なければ0 |
+| 平均 | 正解が1つ以上ある質問（`judged_queries()`）で平均する。何も返さなかった質問は0として数える |
+
+採点は `Retriever` が返した順番のとおりに行います。pytrec_eval はスコアで並べ直し、同点なら文書の ID の大きいほうを先にします。公開値を再現したいときは、`Retriever` の側で同じ順に並べてください（[examples/ollama.rs](examples/ollama.rs) はそうしています）。
+
+## 公開値で測り方を確かめた結果
+
+Ollama の ruri-v3-310m（GGUF、Q8_0）を [examples/ollama.rs](examples/ollama.rs) の `Retriever` で評価し、公開値（MTEB、元の重み）と比べました。2026年11月28日、Windows で測りました。
+
+| タスク（test） | 実測 nDCG@10 | 公開値 | 差 |
+| --- | --- | --- | --- |
+| `NLPJournalTitleAbsRetrieval.V2` | 0.97944 | 0.97848 | +0.00096 |
+| `NLPJournalTitleIntroRetrieval.V2` | 0.96298 | 0.96532 | −0.00234 |
+| `NLPJournalAbsIntroRetrieval.V2` | 0.99003 | 0.99076 | −0.00073 |
+| `JaGovFaqsRetrieval` | 0.76560 | 0.77257 | −0.00697 |
+
+- 条件は JMTEB と同じです。プロンプトは `検索クエリ: `・`検索文書: `、入力の最大長は 8192 トークン（Ollama の `num_ctx` と `num_batch`）です。
+- 差は 0.007 以内です。量子化（Q8_0）と推論の仕組みの違いによるものと考えられますが、元の重みでは確かめていません。
+- 時間は、TitleAbs が約21秒、TitleIntro と AbsIntro が約1分半、JaGovFaqs が約6分でした（埋め込みの計算がほぼすべて）。
+
+## 分割の選び方と、調整に使うデータ
+
+- 公開値と比べるのは評価の分割だけにし、その値を見て手法を調整しないでください。
+- MLDR には dev と test の両方の公開値（MTEB）があります。MTEB の値と比べるなら、test で比べ、dev で調整できます。JMTEB v2 の値（MLDR は dev で報告）と比べるなら、dev も評価の分割になるので、調整には自前の評価データを使ってください。
+- MLDR の train は扱いません。MTEB も評価に使うのは dev と test だけです（`eval_splits`）。MTEB の写しの train は、正解 2,262件のうち 1,364件が文書（1万件）にない文書を指していて、そのままでは評価に使えません。
+
+## 件数の確かめ方
+
+MTEB は、分割ごとの文書・質問・正解の件数を `descriptive_stats` に記録しています。JMTEB v2 は件数を MTEB に任せ、v1 との違い（たとえば MLDR の文書の件数）は文書に書いて済ませています。このクレートはもう一歩進めて、読んだ件数がタスクの定義と違えば止めます。定義の件数は MTEB の記録と一致します（たとえば MLDR の ja は文書10,000・質問200・正解200）。
+
+JMTEB v1（sbintuitions のデータ）とは、JaGovFaqs の質問の件数（v1 は3,420問）や Mintaka の文書の件数が違います。v1 の値と並べるときは、件数が違うことを書き添えてください。
+
+## データだけを使う
+
+採点を自分で行うなど、データだけが要るときは `Loader` で読めます。
 
 ```rust
-use jmteb_rust::{Loader, find, tasks};
+use jmteb_rust::{Loader, get_task};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let tasks = tasks();
-    let task = find(&tasks, "JaGovFaqsRetrieval").ok_or("unknown task")?;
+    let task = get_task("JaGovFaqsRetrieval")?;
     // 初回はダウンロードし、2回目からはキャッシュを読む。
-    let data = Loader::new()?.load(task, "test")?;
-
+    let data = Loader::new()?.load(&task, "test")?;
     for document in &data.corpus {
         // MTEB がモデルに渡すのと同じ、題と本文をつないだ文字列。
-        let text = data.document_text(document);
-        // document.id と text を、自分の検索の仕組みに入れる。
+        let _text = data.document_text(document);
     }
     // 質問の ID → 文書の ID → 関連度。
     let relevance = data.relevance();
-    for query in data.judged_queries() {
-        // query.text で検索し、relevance[query.id.as_str()] で採点する。
-    }
-    // 比べる公開値と出典。
-    if let Some(public) = task.public_value("test") {
-        println!("{} nDCG@10 {} ({})", public.model, public.ndcg_at_10, public.url);
-    }
+    println!("{} queries judged", relevance.len());
     Ok(())
 }
 ```
 
 - `Loader::with_cache(path)` でキャッシュの場所を、`.offline(true)` でネットワークを使わないことを指定できます。
 - `Dataset` は `repository`・`revision`・`files`（パス、SHA-256、大きさ）・`license` を持ちます。測った値と一緒に記録するのに使ってください。
+- 題と本文は、MTEB の `corpus_to_str` と同じく `(title + " " + text).strip()` でつなぎます（`Join::TitleSpaceText`）。前後の空白は、全角の空白も含めて除きます。
 - エラーは `jmteb_rust::Error` で、`std::error::Error` を実装しています。`?` で `Box<dyn Error>` や `anyhow::Error` に変えられます。メッセージには、どのタスク・分割・ファイルで起きたかが入ります。
 - API の詳細は `cargo doc --open` で読めます。
-
-### 題と本文のつなぎ方
-
-MTEB の `corpus_to_str` と同じく `(title + " " + text).strip()` です（`Join::TitleSpaceText`）。題が空なら本文だけになります。前後の空白は、全角の空白も含めて除きます。
-
-## 採点して公開値と比べる
-
-公開値は MTEB が pytrec_eval で計算したものです。同じ値になるよう、次のように採点してください。[examples/evaluate.rs](examples/evaluate.rs) がこのとおりに実装した例で、手で計算した値と一致することを試験で確かめています。
-
-| 指標 | 計算の仕方 |
-| --- | --- |
-| nDCG@10 | 上位10件の、関連度 × 1 / log2(順位 + 1) の和を、理想の並びでの値で割る。利得は関連度そのもの（2^関連度 − 1 ではない） |
-| Recall@10 | 関連度が0より大きい文書のうち、上位10件に入った割合 |
-| MRR@10 | 上位10件で最初に現れた関連する文書の順位の逆数。なければ0 |
-| 平均 | `judged_queries()`（正解が1つ以上ある質問）で平均する |
-
-- 検索がチャンク（文書の一部）を返す仕組みなら、同じ文書の2件目以降を除いて文書の順位にしてから上位10件を取ってください。除かないと、同じ文書が上位を埋めて Recall が下がります。
-- test の値を見て手法を調整しないでください。調整には dev のある `MultiLongDocRetrieval` の dev を使ってください。
-
-例は文字の2文字組（bigram）の BM25 で検索し、公開値と並べて表示します。
-
-```sh
-cargo run --release --example evaluate -- NLPJournalTitleAbsRetrieval.V2 test
-```
-
-```text
-NLPJournalTitleAbsRetrieval.V2 test: nDCG@10 0.96604  Recall@10 0.98824  MRR@10 0.95839  (510 queries)
-cl-nagoya/ruri-v3-310m: nDCG@10 0.97848  Recall@10 0.99216  MRR@10 0.97369
-```
 
 ## コマンドとして使う
 
@@ -135,9 +292,9 @@ jmteb-rust export NLPJournalTitleAbsRetrieval.V2 --split test --output ./nlp-tit
 | `HTTPS_PROXY`・`ALL_PROXY`・`NO_PROXY` | プロキシ。設定されていれば使う |
 
 - 公開データだけを扱うので、Hugging Face のトークンは要りません。
-- ファイルは `<キャッシュ>/<リポジトリ>/<リビジョン>/<パス>` に置かれます。ハッシュが合わないファイルは取り直し（`--offline` ならエラー）、取得中に途切れたファイルは使いません。
+- ファイルは `<キャッシュ>/<リポジトリ>/<リビジョン>/<パス>` に置かれます。ハッシュが合わないファイルは取り直し（`--offline` ならエラー）、取得中に途切れたファイルは使いません。同じタスクに同じ内容のファイルがあれば、取り直さずにそれを使います（MLDR の dev と test は同じ文書を持つ）。
 - ディスクは、段階1の5タスクで約27 MB、`MultiLongDocRetrieval` の文書で約224 MB を使います。
-- `load` は分割の全体をメモリに読み込みます。`MultiLongDocRetrieval` では約0.5 GB を使います（Windows で測った最大値）。ほかのタスクは 70 MB 以下です。
+- `load` は分割の全体をメモリに読み込みます。`MultiLongDocRetrieval` では約0.5 GB を使います（Windows で測った最大値）。ほかのタスクは 70 MB 以下です。`Retriever` の索引が使うメモリは、これとは別です。
 
 ## データのライセンス
 
