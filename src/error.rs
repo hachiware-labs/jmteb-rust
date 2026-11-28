@@ -55,7 +55,7 @@ from!(
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Adds context to the error of a result.
-pub trait Context<T> {
+pub(crate) trait Context<T> {
     /// The result with `context` in front of its error message.
     fn context(self, context: impl fmt::Display) -> Result<T>;
 }
@@ -67,9 +67,10 @@ impl<T, E: Into<Error>> Context<T> for std::result::Result<T, E> {
 }
 
 /// Returns early with an [`Error`] built from a format string.
-#[macro_export]
 macro_rules! bail {
     ($($arg:tt)*) => {
         return Err($crate::error::Error::new(format!($($arg)*)))
     };
 }
+
+pub(crate) use bail;

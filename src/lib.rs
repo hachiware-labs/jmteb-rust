@@ -48,6 +48,7 @@ pub mod task;
 use std::path::{Path, PathBuf};
 
 pub use dataset::{Dataset, Document, Qrel, Query, SourceFile};
+pub(crate) use error::bail;
 pub use error::{Error, Result};
 pub use evaluate::{
     Doc, Evaluator, Observer, QueryResult, Results, Retriever, Source, TaskResult, get_task,

@@ -18,15 +18,22 @@ path = "src/lib.rs"
 [[bin]]
 name = "jmteb-rust"
 path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+# The command line tool. A library that only evaluates can leave it out with
+# `default-features = false`.
+cli = ["dep:clap"]
 
 [dependencies]
-clap = { version = "=4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"], optional = true }
 # Only the record reader and the codecs the Hugging Face files use; no arrow.
-parquet = { version = "=60.2.0", default-features = false, features = ["snap"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
-sha2 = "=0.11.2"
-ureq = "=3.5.2"
+parquet = { version = "60.2.0", default-features = false, features = ["snap"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.2"
+ureq = "3.5.2"
 
 [profile.release]
 strip = "symbols"

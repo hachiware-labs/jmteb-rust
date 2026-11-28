@@ -3,7 +3,14 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use jmteb_rust::error::Result;
-use jmteb_rust::{Loader, Task, bail, fetch};
+use jmteb_rust::{Loader, Task, fetch};
+
+/// Returns early with an error built from a format string.
+macro_rules! bail {
+    ($($arg:tt)*) => {
+        return Err(jmteb_rust::Error::new(format!($($arg)*)))
+    };
+}
 
 #[derive(Parser)]
 #[command(
