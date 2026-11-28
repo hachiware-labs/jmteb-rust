@@ -75,16 +75,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Tasks
 
-| Stage | Task | Documents | Queries | What it asks | ruri-v3-310m nDCG@10 | License |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | `NLPJournalTitleAbsRetrieval.V2` ✓ | 637 | test 510 | Find a paper's abstract from its title | 0.97848 | CC BY 4.0 |
-| 1 | `NLPJournalTitleIntroRetrieval.V2` | 637 | test 510 | Find the introduction from the title | 0.96532 | CC BY 4.0 |
-| 1 | `NLPJournalAbsIntroRetrieval.V2` | 637 | test 510 | Find the introduction from the abstract | 0.99076 | CC BY 4.0 |
-| 1 | `NLPJournalAbsArticleRetrieval.V2` | 637 | test 510 | Find the body from the abstract | 0.99587 | CC BY 4.0 |
-| 1 | `JaGovFaqsRetrieval` ✓ | 22,794 | test 2,048 | Government FAQs: find the answer to a question | 0.77257 | CC BY 4.0 |
-| 2 | `MultiLongDocRetrieval` (`ja`) | 10,000 | **dev 200** / test 200 | Long documents | dev 0.44195 / test 0.43662 | MIT |
-| 2 | `MintakaRetrieval` (`ja`) | 1,592 | test 2,312 | Knowledge questions | 0.33530 | CC BY 4.0 |
+| Stage | Task | Documents | Queries | What it asks | Use | ruri-v3-310m nDCG@10 | License |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `NLPJournalTitleAbsRetrieval.V2` ✓ | 637 | test 510 | Find a paper's abstract from its title | Checking (saturated) | 0.97848 | CC BY 4.0 |
+| 1 | `NLPJournalTitleIntroRetrieval.V2` | 637 | test 510 | Find the introduction from the title | Checking long documents (saturated) | 0.96532 | CC BY 4.0 |
+| 1 | `NLPJournalAbsIntroRetrieval.V2` | 637 | test 510 | Find the introduction from the abstract | Checking long documents (saturated) | 0.99076 | CC BY 4.0 |
+| 1 | `NLPJournalAbsArticleRetrieval.V2` | 637 | test 510 | Find the body from the abstract | Checking long documents (saturated) | 0.99587 | CC BY 4.0 |
+| 1 | `JaGovFaqsRetrieval` ✓ | 22,794 | test 2,048 | Government FAQs: find the answer to a question | **Comparing** (searching by meaning) | 0.77257 | CC BY 4.0 |
+| 2 | `MultiLongDocRetrieval` (`ja`) | 10,000 | **dev 200** / test 200 | Long documents | **Comparing** (handling long documents) | dev 0.44195 / test 0.43662 | MIT |
+| 2 | `MintakaRetrieval` (`ja`) | 1,592 | test 2,312 | Knowledge questions | What a model knows | 0.33530 | CC BY 4.0 |
 
+- **Use** is explained in [What each task is like](#what-each-task-is-like) and [Which tasks to evaluate on](#which-tasks-to-evaluate-on). Saturated tasks score nearly full marks with any method, so they do not suit comparing methods.
 - **Stage** (`Task::stage`) groups the tasks by cost. Stage 1 is the five tasks with short documents that run in minutes; stage 2 is long documents (MLDR) and knowledge questions (Mintaka). `get_tasks_of_stage(1)` returns them.
 - **✓** (`Task::verifiable`) marks tasks where nearly every document (about 97%) is 800 characters or shorter and fits in one chunk of a typical RAG system. Even a RAG system that chunks its documents then searches them as the published values did, so they check that your measurement itself is right.
 - **The split in bold** is the one `Evaluator` evaluates by default (`Task::default_split`). As in JMTEB v2, it is dev for MLDR and test for the others.
@@ -104,11 +105,72 @@ The numbers were counted by reading the data at the pinned revisions with this c
 | `MultiLongDocRetrieval` | A question GPT-3.5 wrote from one paragraph → the long article (Wikipedia and others) | 13,070 chars | 10,000 / 10,000 | 45 chars | 0.71 |
 | `MintakaRetrieval` | A knowledge question (translated from English) → the name of the answer (such as 「マーク・トウェイン」) | 9 chars | 0 / 1,592 | 28 chars | 0.04 |
 
-- **NLP Journal (four tasks):** the titles, abstracts, introductions and bodies of the journal of the Association for Natural Language Processing, shuffled. The answer is another part of the same paper, so the wording overlaps a lot, and every method scores high.
-- **JaGovFaqs:** built from the FAQs on the websites of government agencies. Questions and answers are often worded differently (overlap 0.40), and with over 20,000 documents, the ability to search by meaning shows.
-- **MultiLongDocRetrieval (MLDR):** each question was written from one paragraph somewhere in a long article (median 13,000 characters). One embedding for the whole article dilutes that paragraph, or cuts it off at the maximum length. It shows the differences of chunking and of combining with keyword search the most.
-- **Mintaka:** each document is just the name of an answer (median 9 characters), with almost no wording in common with the question. It measures what a model knows more than how it searches, and differs from the document search of a typical RAG.
-- No task has a title field; documents are text alone.
+No task has a title field; documents are text alone.
+
+Below, "BM25" is BM25 over character bigrams ([examples/bm25.rs](examples/bm25.rs)), and "models" are the nDCG@10 of the embedding models in [Reference scores](#reference-scores). The smaller the gap between them, the more saturated a task is, and the less a difference between methods shows in its score.
+
+### NLPJournalTitleAbsRetrieval.V2 (title → abstract) ✓
+
+- **What it is:** find a paper's abstract from its title, in the journal of the Association for Natural Language Processing. It was made by shuffling the titles, abstracts, introductions and bodies.
+- **Saturation:** BM25 gets 0.966 and the models 0.944 to 0.981. Every method scores nearly full marks.
+- **Use:** checking. The documents are short (median 436 characters) and nearly all fit in one chunk, so a large drop here likely means a mistake in loading the documents or returning their ids. It runs in tens of seconds.
+
+### NLPJournalTitleIntroRetrieval.V2 (title → introduction) and NLPJournalAbsIntroRetrieval.V2 (abstract → introduction)
+
+- **What they are:** find the introduction (median 1,990 characters) from the title, or from the abstract (median 445 characters).
+- **Saturation:** BM25 gets 0.959 and 0.990, and strong models 0.96 to 0.98 and 0.98 to 1.00: nearly full marks. multilingual-e5, whose maximum length is short (512 tokens), falls to 0.73 to 0.75 and 0.84 to 0.86, though.
+- **Use:** checking that long documents are handled. Most introductions (611 of 637) are over 800 characters, so a RAG system that chunks is tested on how it gathers chunks back into documents. They do not suit comparing methods.
+
+### NLPJournalAbsArticleRetrieval.V2 (abstract → body)
+
+- **What it is:** find the body (median 27,000 characters, with LaTeX markup) from the abstract. The overlap between query and answer is 0.90, the largest of the seven tasks.
+- **Saturation:** BM25 gets 0.998, above every model (0.83 to 0.996).
+- **Use:** checking that very long documents are loaded. Every body is long, so a system that cuts documents off scores lower. It does not suit comparing methods.
+
+### JaGovFaqsRetrieval (FAQ question → answer) ✓
+
+- **What it is:** find the answer to a question, from the FAQs on the websites of government agencies. Over 20,000 documents, on the short side (median 147 characters).
+- **How methods differ:** questions and answers are often worded differently (overlap 0.40). BM25 gets 0.607, the models 0.68 to 0.77.
+- **Use:** the main task for comparing methods. The ability to search by meaning (embeddings, combining with keywords, rerankers) shows. The documents fit in one chunk, so it is also easy to compare with the published values.
+
+### MultiLongDocRetrieval (question → long article)
+
+- **What it is:** GPT-3.5 wrote each question from one paragraph somewhere in a long article (median 13,000 characters) from Wikipedia and others. Find the article from the question.
+- **How methods differ:** BM25 (dev 0.609) beats every model (0.34 to 0.51). One embedding for the whole article likely dilutes the paragraph with the answer, or cuts it off at the maximum length.
+- **Use:** the best task for comparing how RAG systems are built. Chunk sizes, combining with keyword search, and how chunks are gathered back into documents all show clearly in the score. With only 200 queries, look at the scores of each query in `QueryResult` too when you compare.
+
+### MintakaRetrieval (knowledge question → name of the answer)
+
+- **What it is:** knowledge questions in English (superlatives, intersections, multi-hop questions and others), translated into Japanese. Each document is just the name of an answer (such as 「マーク・トウェイン」, median 9 characters).
+- **How methods differ:** queries and documents have almost no wording in common (overlap 0.04), and BM25 gets 0.159. The models get 0.22 to 0.60, mostly higher for larger models (Qwen3-Embedding-8B 0.604, ruri-v3-310m 0.335).
+- **Use:** it measures what an embedding model knows. For comparing typical RAG systems that find answers in documents, treat it as a reference only.
+
+## Which tasks to evaluate on
+
+| Purpose | Tasks |
+| --- | --- |
+| Checking loading and measurement | `NLPJournalTitleAbsRetrieval.V2` (short documents), `NLPJournalAbsArticleRetrieval.V2` (very long documents) |
+| Comparing RAG methods | `JaGovFaqsRetrieval` (short documents, rewording), `MultiLongDocRetrieval` (long documents, chunking) |
+| What an embedding model knows | `MintakaRetrieval` |
+
+- When you report values, give the value of each task, not only the mean. Saturated tasks in a mean dilute the differences between methods.
+- If you give a mean, say which tasks it is over. To compare with JMTEB's retrieval mean, average over the same tasks as JMTEB.
+
+### Our recommendation for measuring how good a method is
+
+**Use JaGovFaqs and MLDR (test) as the main tasks, with TitleAbs as a check.**
+
+| Role | Task | Why | Standard error of the mean (95% interval) |
+| --- | --- | --- | --- |
+| Main | `JaGovFaqsRetrieval` | The ability to search by meaning shows steadily, over as many as 2,048 queries. The documents fit in one chunk, so search itself is compared, apart from how documents are chunked | 0.009 (±0.018) |
+| Main | `MultiLongDocRetrieval` (test) | Differences in how a RAG system is built (chunk size, combining with keywords, gathering chunks back into documents) show the most. Embeddings alone stay at 0.34 to 0.51, so there is room to improve | 0.031 (±0.061) |
+| Check | `NLPJournalTitleAbsRetrieval.V2` | Finishes in tens of seconds with nearly full marks. Run it first after every change; a drop points to a mistake in loading documents or returning ids | 0.006 (±0.012) |
+
+- **MLDR has only 200 queries, so the 95% interval of its mean is ±0.06.** To compare methods, compare the difference on the same queries (`TaskResult::queries`). Comparing on the same queries tells smaller differences apart than comparing two means taken separately.
+- **On MLDR, tune on dev and compare on test.** Test has published values from MTEB, so you can set your values beside them. To compare with JMTEB v2, dev is an evaluation split too, so tune on data of your own.
+- **Look at Recall@k, where k is the number of documents put in the context, as well as nDCG@10.** Every task has exactly one relevant document per query. nDCG@10 says at what rank that one was found; Recall@k says whether it made it into the context. The latter is what bears directly on the answers of a RAG system (Recall@5 when five documents go into the context).
+- **The other three NLP Journal tasks and Mintaka can be left out when measuring a method.** The NLP Journal ones are saturated, and Mintaka measures what a model knows more than the method.
+- The standard errors were computed from the per-query nDCG@10 of BM25 over character bigrams (standard deviation ÷ √queries; the 95% interval is 1.96 times that). They vary a little with the method.
 
 ## Reference scores
 
@@ -118,7 +180,7 @@ The model values are from [embeddings-benchmark/results](https://github.com/embe
 
 | Model (nDCG@10) | TitleAbs | TitleIntro | AbsIntro | AbsArticle | JaGovFaqs | MLDR dev | MLDR test | Mintaka |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| BM25 over character bigrams ([examples/bm25.rs](examples/bm25.rs), measured with this crate) | 0.966 | 0.959 | 0.990 | 0.998 | 0.607 | 0.609 | — | 0.159 |
+| BM25 over character bigrams ([examples/bm25.rs](examples/bm25.rs), measured with this crate) | 0.966 | 0.959 | 0.990 | 0.998 | 0.607 | 0.609 | 0.642 | 0.159 |
 | `intfloat/multilingual-e5-small` | 0.944 | 0.746 | 0.842 | 0.840 | — | — | — | — |
 | `intfloat/multilingual-e5-base` | 0.949 | 0.748 | 0.841 | 0.836 | — | — | — | — |
 | `intfloat/multilingual-e5-large` | 0.953 | 0.726 | 0.860 | 0.834 | 0.724 | — | — | 0.265 |
@@ -134,14 +196,9 @@ The model values are from [embeddings-benchmark/results](https://github.com/embe
 | `Qwen/Qwen3-Embedding-8B` | 0.969 | 0.961 | 0.990 | 0.996 | 0.731 | — | — | 0.604 |
 | `mteb/baseline-bm25s` (MTEB's baseline; splits words on spaces) | 0.079 | 0.085 | 0.695 | 0.831 | 0.126 | 0.133 | 0.113 | 0.038 |
 
-How to read them:
+How to read them; how to read each task is in [What each task is like](#what-each-task-is-like):
 
-- **The four NLP Journal tasks are nearly saturated.** BM25 over character bigrams gets 0.96 to 1.00, within 0.02 of the strongest models. They tell little about how good a method is, but a large drop there likely means a mistake in loading the documents or returning their ids.
-- **JaGovFaqs, MLDR and Mintaka are where methods differ.**
-  - JaGovFaqs: BM25 gets 0.61, strong embeddings 0.73 to 0.77.
-  - MLDR: BM25 over character bigrams (0.61) beats every embedding model (0.34 to 0.51).
-  - Mintaka: larger models mostly score higher (Qwen3-Embedding-8B 0.60, ruri-v3-310m 0.34, BM25 0.16).
-- **MLDR suits comparing how RAG systems are built best.** Embeddings alone, keywords alone, both combined, and different chunk sizes all show clearly in the score. To compare with JMTEB v2, though, dev is an evaluation split, so do not tune on it ([Choosing splits, and data for tuning](#choosing-splits-and-data-for-tuning)).
+- **Take care when tuning on MLDR.** To compare with JMTEB v2, dev is an evaluation split, so it cannot be used for tuning ([Choosing splits, and data for tuning](#choosing-splits-and-data-for-tuning)).
 - **MTEB's `bm25s` baseline means little for Japanese.** It splits words on spaces, so a Japanese sentence becomes nearly one word. For a keyword baseline in Japanese, use BM25 over character bigrams or with a morphological analyzer.
 - **Do not compare with JMTEB's official table (v1).** The values of the [JMTEB leaderboard](https://github.com/sbintuitions/JMTEB/blob/main/leaderboard.md) were measured on the v1 data, whose counts differ for some tasks.
 
