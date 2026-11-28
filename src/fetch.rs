@@ -18,9 +18,12 @@ use crate::task::{FileRef, Task};
 pub const CACHE_ENV: &str = "JMTEB_RUST_CACHE";
 /// The Hugging Face endpoint, as the Hugging Face tools name it.
 pub const ENDPOINT_ENV: &str = "HF_ENDPOINT";
+/// The endpoint when `HF_ENDPOINT` is not set.
 pub const DEFAULT_ENDPOINT: &str = "https://huggingface.co";
 
-/// The cache folder: `--cache-dir`, then `JMTEB_RUST_CACHE`, then the cache folder of the user.
+/// The cache folder: `option`, then `JMTEB_RUST_CACHE`, then the cache folder of the user
+/// (`%LOCALAPPDATA%jmteb-rust`, `$XDG_CACHE_HOME/jmteb-rust` or `~/.cache/jmteb-rust`, or
+/// `~/Library/Caches/jmteb-rust`).
 pub fn cache_dir(option: Option<&Path>) -> Result<PathBuf> {
     if let Some(path) = option {
         return Ok(path.to_owned());
@@ -46,6 +49,7 @@ pub fn cache_dir(option: Option<&Path>) -> Result<PathBuf> {
     }
 }
 
+/// The Hugging Face endpoint: `HF_ENDPOINT`, or [`DEFAULT_ENDPOINT`].
 pub fn endpoint() -> String {
     std::env::var(ENDPOINT_ENV)
         .ok()
@@ -81,6 +85,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(hex(&hasher.finalize()))
 }
 
+/// Bytes as lower-case hex.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -88,7 +93,9 @@ pub fn hex(bytes: &[u8]) -> String {
 /// How a file was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
+    /// The cache had the file with the expected hash.
     Cache,
+    /// The file was downloaded and its hash checked.
     Downloaded,
 }
 

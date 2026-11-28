@@ -1,4 +1,4 @@
-//! The tasks the tool knows, fixed to a revision of their data (F1).
+//! The tasks the crate knows, each fixed to a revision of its Hugging Face files.
 
 use serde::Serialize;
 
@@ -12,6 +12,13 @@ pub enum Join {
 }
 
 impl Join {
+    /// Joins a title and a text by this rule.
+    ///
+    /// ```
+    /// use jmteb_rust::Join;
+    /// assert_eq!(Join::TitleSpaceText.apply("題", "本文"), "題 本文");
+    /// assert_eq!(Join::TitleSpaceText.apply("", "本文"), "本文");
+    /// ```
     pub fn apply(self, title: &str, text: &str) -> String {
         match self {
             Join::TitleSpaceText => format!("{title} {text}").trim().to_owned(),
@@ -24,42 +31,59 @@ impl Join {
 pub struct FileRef {
     /// The path in the repository, such as `corpus/test-00000-of-00001.parquet`.
     pub path: String,
-    /// The SHA-256 of the file (the LFS object id).
+    /// The SHA-256 of the file (the LFS object id), in lower-case hex.
     pub sha256: String,
+    /// The size in bytes.
     pub size: u64,
 }
 
-/// The files and the expected sizes of one split.
+/// The files and the expected counts of one split.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Split {
+    /// `test` or `dev`.
     pub name: String,
+    /// The corpus file. Every split of a task has the same corpus.
     pub corpus: FileRef,
+    /// The queries file.
     pub queries: FileRef,
+    /// The qrels file.
     pub qrels: FileRef,
+    /// The number of rows the queries file must have.
     pub expected_queries: usize,
+    /// The number of rows the qrels file must have.
     pub expected_qrels: usize,
 }
 
-/// A published score to compare with (F8).
+/// A published score of a model on a split, to compare a measurement with.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PublicValue {
+    /// The Hugging Face name of the model, such as `cl-nagoya/ruri-v3-310m`.
     pub model: String,
+    /// The split the value was measured on.
     pub split: String,
+    /// The main score of MTEB retrieval tasks.
     pub ndcg_at_10: f64,
+    /// The share of the relevant documents found in the first 10.
     pub recall_at_10: f64,
+    /// The mean reciprocal rank of the first relevant document in the first 10.
     pub mrr_at_10: f64,
     /// The data revision the value was measured on.
     pub dataset_revision: String,
+    /// The version of `mteb` that measured it.
     pub mteb_version: String,
+    /// The result file the value is read from.
     pub url: String,
 }
 
+/// A retrieval task: where its data is, what it must hold, and what to compare with.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Task {
     /// The MTEB name, such as `JaGovFaqsRetrieval`.
     pub name: String,
+    /// What the task asks, in Japanese.
     pub description: String,
-    /// 1 or 2, the stage of the requirements the task belongs to.
+    /// A grouping by cost: 1 for the five tasks with short documents that run in minutes, 2 for
+    /// the tasks with long documents (MLDR) or knowledge questions (Mintaka).
     pub stage: u8,
     /// The Hugging Face dataset repository, such as `mteb/JaGovFaqsRetrieval`.
     pub repository: String,
@@ -67,21 +91,29 @@ pub struct Task {
     pub revision: String,
     /// The language subset (`ja`) of a multilingual repository, or `None`.
     pub subset: Option<String>,
+    /// The license of the data, as an SPDX id.
     pub license: String,
+    /// How the title and the text of a document are joined.
     pub join: Join,
+    /// The number of rows the corpus file must have.
     pub expected_documents: usize,
+    /// The splits, in the order `dev`, `test`.
     pub splits: Vec<Split>,
-    /// Short documents that fit in one chunk, so a vector-only configuration can be compared
-    /// with the published values (F8).
+    /// Whether every document is short enough to fit in one chunk of a typical RAG system,
+    /// so that a search with the embedding model alone can reproduce the published value and
+    /// check the measurement itself.
     pub verifiable: bool,
+    /// The published values, one for each split that has one.
     pub public: Vec<PublicValue>,
 }
 
 impl Task {
+    /// The split of this name, or `None`.
     pub fn split(&self, name: &str) -> Option<&Split> {
         self.splits.iter().find(|split| split.name == name)
     }
 
+    /// The names of the splits.
     pub fn split_names(&self) -> Vec<&str> {
         self.splits
             .iter()
@@ -89,6 +121,7 @@ impl Task {
             .collect()
     }
 
+    /// The published value of a split, or `None`.
     pub fn public_value(&self, split: &str) -> Option<&PublicValue> {
         self.public.iter().find(|value| value.split == split)
     }
@@ -172,7 +205,7 @@ fn nlp_journal(task: NlpJournal) -> Task {
     }
 }
 
-/// Every task the tool knows, in the order of the requirements.
+/// Every task the crate knows: stage 1, then stage 2.
 pub fn builtin() -> Vec<Task> {
     let abstracts = || {
         file(

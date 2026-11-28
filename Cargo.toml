@@ -30,3 +30,7 @@ ureq = "=3.5.2"
 
 [profile.release]
 strip = "symbols"
+
+[[example]]
+name = "evaluate"
+test = true

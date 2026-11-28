@@ -15,22 +15,29 @@ use crate::task::{Join, Split, Task};
 /// A row of the corpus.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Document {
+    /// The id the qrels name the document by (`_id` or `id` in the file).
     pub id: String,
+    /// The title, or an empty string when the file has none or it is null.
     pub title: String,
+    /// The text. Use [`Dataset::document_text`] for the text MTEB gives to a model.
     pub text: String,
 }
 
 /// A row of the queries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Query {
+    /// The id the qrels name the query by.
     pub id: String,
+    /// The question, as the data gives it.
     pub text: String,
 }
 
 /// A row of the qrels: how relevant a document is to a query.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Qrel {
+    /// The [`Query::id`] of the query.
     pub query_id: String,
+    /// The [`Document::id`] of the document.
     pub document_id: String,
     /// The relevance as the data gives it. MTEB uses it as the gain of nDCG.
     pub score: i64,
@@ -39,9 +46,13 @@ pub struct Qrel {
 /// A file a dataset was read from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceFile {
+    /// The path in the Hugging Face repository.
     pub path: String,
+    /// The SHA-256 the file was checked against, in lower-case hex.
     pub sha256: String,
+    /// The size in bytes.
     pub size: u64,
+    /// Where the file is in the cache. Left out of the JSON, as it differs between machines.
     #[serde(skip)]
     pub local: PathBuf,
 }
@@ -49,16 +60,27 @@ pub struct SourceFile {
 /// One split of a task, with its rows in the order of the files.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Dataset {
+    /// The MTEB name of the task, such as `JaGovFaqsRetrieval`.
     pub task: String,
+    /// The Hugging Face dataset repository, such as `mteb/JaGovFaqsRetrieval`.
     pub repository: String,
+    /// The commit of the repository the files were read at.
     pub revision: String,
+    /// The language subset (`ja`) of a multilingual repository, or `None`.
     pub subset: Option<String>,
+    /// The split, such as `test` or `dev`.
     pub split: String,
+    /// The license of the data, as an SPDX id such as `CC-BY-4.0`.
     pub license: String,
+    /// How [`Dataset::document_text`] joins the title and the text.
     pub join: Join,
+    /// The corpus, queries and qrels files, in that order.
     pub files: Vec<SourceFile>,
+    /// Every document, in the order of the file.
     pub corpus: Vec<Document>,
+    /// Every query, in the order of the file, including any without qrels.
     pub queries: Vec<Query>,
+    /// Every qrel, in the order of the file.
     pub qrels: Vec<Qrel>,
 }
 
@@ -186,22 +208,22 @@ impl Dataset {
     }
 }
 
-/// The rows of a parquet file as column name and value.
-fn rows(path: &Path) -> Result<Vec<Vec<(String, Field)>>> {
+/// Reads a parquet file one row at a time, turning each row (column name and value) into a
+/// `T`, so that only one row is held besides the results.
+fn map_rows<T>(
+    path: &Path,
+    mut map: impl FnMut(&[(String, Field)]) -> Result<T>,
+) -> Result<Vec<T>> {
     let file = File::open(path).context(path.display())?;
     let reader = SerializedFileReader::new(file).context(path.display())?;
-    let mut rows = Vec::with_capacity(
+    let mut items = Vec::with_capacity(
         usize::try_from(reader.metadata().file_metadata().num_rows()).unwrap_or(0),
     );
     for row in reader.get_row_iter(None).context(path.display())? {
-        let row = row.context(path.display())?;
-        rows.push(
-            row.get_column_iter()
-                .map(|(name, field)| (name.clone(), field.clone()))
-                .collect(),
-        );
+        let row = row.context(path.display())?.into_columns();
+        items.push(map(&row)?);
     }
-    Ok(rows)
+    Ok(items)
 }
 
 /// The value of the first of `names` the row has. A missing column is an error; a null value
@@ -259,46 +281,37 @@ const ID: &[&str] = &["_id", "id"];
 
 /// Reads a corpus file: `_id` or `id`, `text`, and an optional `title`.
 pub fn read_corpus(path: &Path) -> Result<Vec<Document>> {
-    rows(path)?
-        .iter()
-        .map(|row| {
-            let title = if row.iter().any(|(name, _)| name == "title") {
-                string(row, &["title"], path, false)?
-            } else {
-                String::new()
-            };
-            Ok(Document {
-                id: string(row, ID, path, true)?,
-                title,
-                text: string(row, &["text"], path, false)?,
-            })
+    map_rows(path, |row| {
+        let title = if row.iter().any(|(name, _)| name == "title") {
+            string(row, &["title"], path, false)?
+        } else {
+            String::new()
+        };
+        Ok(Document {
+            id: string(row, ID, path, true)?,
+            title,
+            text: string(row, &["text"], path, false)?,
         })
-        .collect()
+    })
 }
 
 /// Reads a queries file: `_id` or `id`, and `text`.
 pub fn read_queries(path: &Path) -> Result<Vec<Query>> {
-    rows(path)?
-        .iter()
-        .map(|row| {
-            Ok(Query {
-                id: string(row, ID, path, true)?,
-                text: string(row, &["text"], path, false)?,
-            })
+    map_rows(path, |row| {
+        Ok(Query {
+            id: string(row, ID, path, true)?,
+            text: string(row, &["text"], path, false)?,
         })
-        .collect()
+    })
 }
 
 /// Reads a qrels file: `query-id`, `corpus-id` and `score`.
 pub fn read_qrels(path: &Path) -> Result<Vec<Qrel>> {
-    rows(path)?
-        .iter()
-        .map(|row| {
-            Ok(Qrel {
-                query_id: string(row, &["query-id", "query_id"], path, true)?,
-                document_id: string(row, &["corpus-id", "corpus_id"], path, true)?,
-                score: integer(row, &["score"], path)?,
-            })
+    map_rows(path, |row| {
+        Ok(Qrel {
+            query_id: string(row, &["query-id", "query_id"], path, true)?,
+            document_id: string(row, &["corpus-id", "corpus_id"], path, true)?,
+            score: integer(row, &["score"], path)?,
         })
-        .collect()
+    })
 }

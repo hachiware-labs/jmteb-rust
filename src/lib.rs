@@ -17,6 +17,8 @@
 //! # Ok::<(), jmteb_rust::Error>(())
 //! ```
 
+#![warn(missing_docs)]
+
 pub mod beir;
 pub mod dataset;
 pub mod error;
@@ -68,11 +70,14 @@ impl Loader {
         self
     }
 
+    /// Downloads from this endpoint instead of `HF_ENDPOINT` or `https://huggingface.co`, such
+    /// as a mirror.
     pub fn endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.endpoint = endpoint.into();
         self
     }
 
+    /// The cache folder.
     pub fn cache(&self) -> &Path {
         &self.cache
     }
