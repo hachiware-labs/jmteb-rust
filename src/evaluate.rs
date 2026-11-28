@@ -16,7 +16,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 use crate::dataset::Dataset;
-use crate::error::{Context, Error, Result};
+use crate::error::{Context, Error, ErrorKind, Result};
 use crate::metrics::{self, K_VALUES, MAIN_SCORE, Scores};
 use crate::task::{PublicValue, Task};
 use crate::{Loader, Query, bail};
@@ -88,6 +88,7 @@ pub trait Observer {
 
 /// The scores of one query.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct QueryResult {
     /// The query id.
     pub id: String,
@@ -99,6 +100,7 @@ pub struct QueryResult {
 
 /// The result of one task.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct TaskResult {
     /// The MTEB name of the task.
     pub task: String,
@@ -133,6 +135,7 @@ impl TaskResult {
 
 /// The results of a run, one for each task in order.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct Results {
     /// The tasks, in the order they were given.
     pub tasks: Vec<TaskResult>,
@@ -195,8 +198,8 @@ impl Results {
 /// ```
 pub struct Evaluator {
     tasks: Vec<Task>,
-    source: Option<Box<dyn Source>>,
-    observers: Vec<Box<dyn Observer>>,
+    source: Option<Box<dyn Source + Send>>,
+    observers: Vec<Box<dyn Observer + Send>>,
     split: Option<String>,
     top_k: usize,
 }
@@ -216,13 +219,13 @@ impl Evaluator {
 
     /// Reads the data from this source instead of [`Loader::new`], such as a [`Loader`] with
     /// its own cache folder or offline.
-    pub fn source(mut self, source: impl Source + 'static) -> Self {
+    pub fn source(mut self, source: impl Source + Send + 'static) -> Self {
         self.source = Some(Box::new(source));
         self
     }
 
     /// Tells this observer about each task, after the ones added before.
-    pub fn observe(mut self, observer: impl Observer + 'static) -> Self {
+    pub fn observe(mut self, observer: impl Observer + Send + 'static) -> Self {
         self.observers.push(Box::new(observer));
         self
     }
@@ -250,20 +253,28 @@ impl Evaluator {
         for task in &self.tasks {
             let split = self.split.as_deref().unwrap_or(&task.default_split);
             let context = format!("{} ({split})", task.name);
-            let source: &dyn Source = match (&self.source, &default) {
+            let source: &(dyn Source + Send) = match (&self.source, &default) {
                 (Some(source), _) => source.as_ref(),
                 (None, Some(loader)) => loader,
                 (None, None) => unreachable!("a default loader is made when no source is given"),
             };
-            let data = source
-                .load(task, split)
-                .map_err(|error| Error::new(error.to_string()))?;
+            // An error of the crate, such as one of a Loader, keeps its kind and says where.
+            let data =
+                source
+                    .load(task, split)
+                    .map_err(|error| match error.downcast::<Error>() {
+                        Ok(error) => *error,
+                        Err(error) => {
+                            Error::wrap(ErrorKind::Source, "source", error).context(&context)
+                        }
+                    })?;
             let judged = data.judged_queries();
             for observer in &mut self.observers {
                 observer
                     .started(task, &data, judged.len())
-                    .map_err(|error| Error::new(format!("observer: {error}")))
-                    .context(&context)?;
+                    .map_err(|error| {
+                        Error::wrap(ErrorKind::Observer, "observer", error).context(&context)
+                    })?;
             }
             let started = Instant::now();
             let rankings = search(task, &data, &judged, retriever, self.top_k).context(&context)?;
@@ -271,10 +282,9 @@ impl Evaluator {
             let result =
                 score(task, &data, &judged, &rankings, evaluation_time).context(&context)?;
             for observer in &mut self.observers {
-                observer
-                    .finished(task, &result)
-                    .map_err(|error| Error::new(format!("observer: {error}")))
-                    .context(&context)?;
+                observer.finished(task, &result).map_err(|error| {
+                    Error::wrap(ErrorKind::Observer, "observer", error).context(&context)
+                })?;
             }
             results.push(result);
         }
@@ -301,13 +311,14 @@ fn search<R: Retriever + ?Sized>(
         .collect();
     retriever
         .index(task, &documents)
-        .map_err(|error| Error::new(format!("index: {error}")))?;
+        .map_err(|error| Error::wrap(ErrorKind::Retriever, "index", error))?;
     let questions: Vec<&str> = queries.iter().map(|query| query.text.as_str()).collect();
     let found = retriever
         .search_batch(&questions, k)
-        .map_err(|error| Error::new(format!("search: {error}")))?;
+        .map_err(|error| Error::wrap(ErrorKind::Retriever, "search", error))?;
     if found.len() != questions.len() {
         bail!(
+            InvalidRanking,
             "search_batch returned {} rankings for {} queries",
             found.len(),
             questions.len()
@@ -329,6 +340,7 @@ fn score(
     for (query, ranking) in queries.iter().zip(rankings) {
         if let Some(unknown) = ranking.iter().find(|id| !corpus.contains(id.as_str())) {
             bail!(
+                InvalidRanking,
                 "query {} returned {unknown:?}, which is not a document id of the corpus",
                 query.id
             );
@@ -354,35 +366,4 @@ fn score(
         queries: results,
         public: task.public_value(&data.split).cloned(),
     })
-}
-
-/// Every built-in task with one of these names, in the order given, like `get_jmteb_tasks`.
-/// An unknown name is an error.
-pub fn get_tasks(names: &[&str]) -> Result<Vec<Task>> {
-    names.iter().map(|name| get_task(name)).collect()
-}
-
-/// The built-in task of this name, like `get_task_by_name`. The name ignores case and an
-/// optional `mteb/` prefix.
-pub fn get_task(name: &str) -> Result<Task> {
-    let tasks = crate::tasks();
-    match crate::task::find(&tasks, name) {
-        Some(task) => Ok(task.clone()),
-        None => Err(Error::new(format!(
-            "Unknown task {name}. The tasks are: {}.",
-            tasks
-                .iter()
-                .map(|task| task.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))),
-    }
-}
-
-/// The built-in tasks of a stage (1 or 2).
-pub fn get_tasks_of_stage(stage: u8) -> Vec<Task> {
-    crate::tasks()
-        .into_iter()
-        .filter(|task| task.stage == stage)
-        .collect()
 }

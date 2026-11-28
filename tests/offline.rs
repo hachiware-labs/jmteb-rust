@@ -8,8 +8,8 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
 use common::{Column, Scratch, fill_cache, small_task, write_parquet};
-use jmteb_rust::Loader;
 use jmteb_rust::fetch::{self, Origin};
+use jmteb_rust::{ErrorKind, Loader};
 
 #[test]
 fn loads_a_split_from_the_cache_without_the_network() {
@@ -66,6 +66,7 @@ fn stops_when_a_count_differs() {
         error.message(),
         "SmallRetrieval (test): 3 documents, not 4; 3 qrels, not 2"
     );
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
 }
 
 #[test]
@@ -104,6 +105,7 @@ fn offline_refuses_a_missing_or_changed_file() {
     let loader = Loader::with_cache(&cache).offline(true);
     let error = loader.load(&task, "test").unwrap_err();
     assert!(error.message().contains("is not in the cache"), "{error}");
+    assert_eq!(error.kind(), ErrorKind::NotCached);
 
     fill_cache(&cache, &scratch.0.join("source"), &task);
     let corpus = fetch::cached_path(&cache, &task, &task.splits[0].corpus);
@@ -113,12 +115,14 @@ fn offline_refuses_a_missing_or_changed_file() {
         error.message().contains("the cached file has SHA-256"),
         "{error}"
     );
+    assert_eq!(error.kind(), ErrorKind::HashMismatch);
 
     let error = loader.load(&task, "dev").unwrap_err();
     assert_eq!(
         error.message(),
         "SmallRetrieval has no split dev. It has test."
     );
+    assert_eq!(error.kind(), ErrorKind::UnknownSplit);
 }
 
 /// A server on 127.0.0.1 that answers each GET with the bytes `serve` gives for its path.
@@ -219,9 +223,27 @@ fn rejects_a_download_with_another_hash() {
         error.message().contains("The downloaded file has SHA-256"),
         "{error}"
     );
+    assert_eq!(error.kind(), ErrorKind::HashMismatch);
     let path = fetch::cached_path(&cache, &task, &split.corpus);
     assert!(!path.exists());
     assert!(!path.with_extension("parquet.part").exists());
+}
+
+#[test]
+fn names_a_failed_connection_a_network_error() {
+    let scratch = Scratch::new("network");
+    let task = small_task(&scratch.0.join("source"));
+    // Nothing listens on a port that was just freed.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let endpoint = format!("http://127.0.0.1:{port}");
+    let cache = scratch.0.join("cache");
+    let error = fetch::ensure(&cache, &endpoint, &task, &task.splits[0].corpus, false).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Network, "{error}");
+    assert!(error.get_ref().is_some());
 }
 
 #[test]

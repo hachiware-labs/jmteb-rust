@@ -2,9 +2,12 @@
 
 use serde::Serialize;
 
+use crate::error::{Error, ErrorKind, Result};
+
 /// How the title and the text of a corpus row become one document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Join {
     /// `(title + " " + text).strip()`, as MTEB builds the input of the embedding model
     /// (`corpus_to_str` in `mteb`). An empty title leaves the text alone.
@@ -212,7 +215,7 @@ fn nlp_journal(task: NlpJournal) -> Task {
 }
 
 /// Every task the crate knows: stage 1, then stage 2.
-pub fn builtin() -> Vec<Task> {
+fn builtin() -> Vec<Task> {
     let abstracts = || {
         file(
             "corpus/test-00000-of-00001.parquet",
@@ -430,8 +433,47 @@ pub fn builtin() -> Vec<Task> {
     ]
 }
 
-/// Finds a built-in task by its name, ignoring case and an optional `mteb/` prefix.
-pub fn find<'a>(tasks: &'a [Task], name: &str) -> Option<&'a Task> {
+/// Every task the crate knows, in the order of the requirements: stage 1, then stage 2.
+pub fn tasks() -> Vec<Task> {
+    builtin()
+}
+
+/// The built-in task of this name, like `get_task_by_name` of JMTEB. The name ignores case
+/// and an optional `mteb/` prefix. An unknown name is an error of [`ErrorKind::UnknownTask`].
+pub fn get_task(name: &str) -> Result<Task> {
+    let tasks = builtin();
+    match find(&tasks, name) {
+        Some(task) => Ok(task.clone()),
+        None => Err(Error::new(
+            ErrorKind::UnknownTask,
+            format!(
+                "Unknown task {name}. The tasks are: {}.",
+                tasks
+                    .iter()
+                    .map(|task| task.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
+}
+
+/// Every built-in task with one of these names, in the order given, like `get_jmteb_tasks`
+/// of JMTEB. The names are matched as [`get_task`] matches them.
+pub fn get_tasks(names: &[&str]) -> Result<Vec<Task>> {
+    names.iter().map(|name| get_task(name)).collect()
+}
+
+/// The built-in tasks of a stage (1 or 2), in order.
+pub fn get_tasks_of_stage(stage: u8) -> Vec<Task> {
+    builtin()
+        .into_iter()
+        .filter(|task| task.stage == stage)
+        .collect()
+}
+
+/// The task of this name, ignoring case and an optional `mteb/` prefix.
+fn find<'a>(tasks: &'a [Task], name: &str) -> Option<&'a Task> {
     let name = name.strip_prefix("mteb/").unwrap_or(name);
     tasks
         .iter()

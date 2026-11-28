@@ -2,18 +2,17 @@
 
 mod common;
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use common::{Scratch, fill_cache, small_task};
 use jmteb_rust::evaluate::BoxError;
 use jmteb_rust::observers::{JmtebFiles, Progress};
 use jmteb_rust::{
-    Dataset, Doc, Document, Evaluator, Join, Loader, Observer, Qrel, Query, Retriever, Source,
-    Task, TaskResult,
+    Dataset, Doc, Document, ErrorKind, Evaluator, Join, Loader, Observer, Qrel, Query, Retriever,
+    Source, Task, TaskResult,
 };
 
 fn l(rank: f64) -> f64 {
@@ -80,11 +79,11 @@ fn expected_ndcg_q1() -> f64 {
 
 /// Records the events it is told about.
 #[derive(Clone, Default)]
-struct Events(Rc<RefCell<Vec<String>>>);
+struct Events(Arc<Mutex<Vec<String>>>);
 
 impl Observer for Events {
     fn started(&mut self, task: &Task, data: &Dataset, queries: usize) -> Result<(), BoxError> {
-        self.0.borrow_mut().push(format!(
+        self.0.lock().unwrap().push(format!(
             "started {} {} {} {queries}",
             task.name,
             data.split,
@@ -95,18 +94,19 @@ impl Observer for Events {
 
     fn finished(&mut self, task: &Task, result: &TaskResult) -> Result<(), BoxError> {
         self.0
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push(format!("finished {} {:.5}", task.name, result.main_score));
         Ok(())
     }
 }
 
 #[derive(Clone, Default)]
-struct Buffer(Rc<RefCell<Vec<u8>>>);
+struct Buffer(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Buffer {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().extend_from_slice(bytes);
+        self.0.lock().unwrap().extend_from_slice(bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -155,13 +155,13 @@ fn runs_a_retriever_and_tells_the_observers() {
     assert!(results.table().contains("| SmallRetrieval | test | "));
 
     assert_eq!(
-        *events.0.borrow(),
+        *events.0.lock().unwrap(),
         [
             "started SmallRetrieval test 3 2".to_owned(),
             format!("finished SmallRetrieval {:.5}", result.main_score),
         ]
     );
-    let printed = String::from_utf8(printed.0.borrow().clone()).unwrap();
+    let printed = String::from_utf8(printed.0.lock().unwrap().clone()).unwrap();
     assert!(
         printed.starts_with("SmallRetrieval (test): 3 documents, 2 queries\n"),
         "{printed}"
@@ -279,6 +279,7 @@ fn stops_on_an_id_that_is_not_a_document() {
         error.message(),
         "SmallRetrieval (test): query q1 returned \"d1#chunk-0\", which is not a document id of the corpus"
     );
+    assert_eq!(error.kind(), ErrorKind::InvalidRanking);
 }
 
 struct Failing;
@@ -300,6 +301,12 @@ fn passes_errors_with_the_task() {
         error.message(),
         "SmallRetrieval (test): search: no ranking for this query"
     );
+    assert_eq!(error.kind(), ErrorKind::Retriever);
+    // The error of the retriever is kept, to downcast.
+    assert_eq!(
+        error.get_ref().unwrap().to_string(),
+        "no ranking for this query"
+    );
     let error = Evaluator::new([task])
         .source(loader)
         .observe(Failing)
@@ -309,6 +316,7 @@ fn passes_errors_with_the_task() {
         error.message(),
         "SmallRetrieval (test): observer: disk full"
     );
+    assert_eq!(error.kind(), ErrorKind::Observer);
 }
 
 #[test]
@@ -318,6 +326,17 @@ fn finds_tasks_by_name() {
     assert_eq!(names, ["JaGovFaqsRetrieval", "MintakaRetrieval"]);
     let error = jmteb_rust::get_task("JSTS").unwrap_err();
     assert!(error.message().starts_with("Unknown task JSTS."), "{error}");
+    assert_eq!(error.kind(), ErrorKind::UnknownTask);
     assert_eq!(jmteb_rust::get_tasks_of_stage(1).len(), 5);
     assert_eq!(jmteb_rust::get_tasks_of_stage(2).len(), 2);
+}
+
+#[test]
+fn an_evaluator_and_its_errors_can_move_to_another_thread() {
+    fn send<T: Send>() {}
+    fn send_sync<T: Send + Sync>() {}
+    send::<Evaluator>();
+    send::<Progress>();
+    send_sync::<jmteb_rust::Error>();
+    send_sync::<Loader>();
 }

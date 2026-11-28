@@ -8,7 +8,7 @@ use jmteb_rust::{Loader, Task, fetch};
 /// Returns early with an error built from a format string.
 macro_rules! bail {
     ($($arg:tt)*) => {
-        return Err(jmteb_rust::Error::new(format!($($arg)*)))
+        return Err(jmteb_rust::Error::other(format!($($arg)*)))
     };
 }
 
@@ -91,18 +91,16 @@ fn run(cli: Cli) -> Result<()> {
             all,
             split,
         } => {
-            let selected: Vec<&Task> = if *all {
-                tasks.iter().collect()
+            let selected: Vec<Task> = if *all {
+                tasks.clone()
             } else if names.is_empty() {
                 bail!("Name the tasks to fetch, or pass --all. See jmteb-rust tasks.");
             } else {
-                names
-                    .iter()
-                    .map(|name| find(&tasks, name))
-                    .collect::<Result<_>>()?
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                jmteb_rust::get_tasks(&names)?
             };
             let loader = loader()?;
-            for task in selected {
+            for task in &selected {
                 let splits: Vec<&str> = match split {
                     Some(split) => vec![split.as_str()],
                     None => task.split_names(),
@@ -129,9 +127,9 @@ fn run(cli: Cli) -> Result<()> {
             split,
             output,
         } => {
-            let task = find(&tasks, task)?;
-            let data = loader()?.load(task, split)?;
-            jmteb_rust::beir::write(task, &data, output)?;
+            let task = jmteb_rust::get_task(task)?;
+            let data = loader()?.load(&task, split)?;
+            jmteb_rust::beir::write(&task, &data, output)?;
             println!(
                 "Wrote {} documents, {} queries and {} qrels to {}. License: {}.",
                 data.corpus.len(),
@@ -142,20 +140,6 @@ fn run(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
-    }
-}
-
-fn find<'a>(tasks: &'a [Task], name: &str) -> Result<&'a Task> {
-    match jmteb_rust::find(tasks, name) {
-        Some(task) => Ok(task),
-        None => bail!(
-            "Unknown task {name}. The tasks are: {}.",
-            tasks
-                .iter()
-                .map(|task| task.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
     }
 }
 

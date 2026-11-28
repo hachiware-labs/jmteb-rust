@@ -49,17 +49,11 @@ use std::path::{Path, PathBuf};
 
 pub use dataset::{Dataset, Document, Qrel, Query, SourceFile};
 pub(crate) use error::bail;
-pub use error::{Error, Result};
-pub use evaluate::{
-    Doc, Evaluator, Observer, QueryResult, Results, Retriever, Source, TaskResult, get_task,
-    get_tasks, get_tasks_of_stage,
+pub use error::{Error, ErrorKind, Result};
+pub use evaluate::{Doc, Evaluator, Observer, QueryResult, Results, Retriever, Source, TaskResult};
+pub use task::{
+    FileRef, Join, PublicValue, Split, Task, get_task, get_tasks, get_tasks_of_stage, tasks,
 };
-pub use task::{FileRef, Join, PublicValue, Split, Task, find};
-
-/// Every task the crate knows, in the order of the requirements.
-pub fn tasks() -> Vec<Task> {
-    task::builtin()
-}
 
 /// Loads tasks through the cache.
 #[derive(Debug, Clone)]
@@ -131,10 +125,13 @@ impl Loader {
 
 fn split_of<'a>(task: &'a Task, split: &str) -> Result<&'a Split> {
     task.split(split).ok_or_else(|| {
-        Error::new(format!(
-            "{} has no split {split}. It has {}.",
-            task.name,
-            task.split_names().join(", ")
-        ))
+        Error::new(
+            ErrorKind::UnknownSplit,
+            format!(
+                "{} has no split {split}. It has {}.",
+                task.name,
+                task.split_names().join(", ")
+            ),
+        )
     })
 }

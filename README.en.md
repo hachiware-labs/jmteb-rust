@@ -233,7 +233,7 @@ Once it is on crates.io, `jmteb-rust = "0.1"` and `cargo install jmteb-rust` wil
 | `JmtebFiles::new(dir)` | Saves in the layout of JMTEB v2's `save_path`. `<Task>.json` is the MTEB result format, with `main_score`, `ndcg_at_10` and the rest in `scores.<split>[0]` (other splits of the file are kept). `summary.json` is the JMTEB v2 format, with `main_metric`, `main_score` (in percent) and `eval_time (s)` in `Retrieval.<Task>` (other entries are kept) |
 | `Progress::stderr()`, `Progress::to(writer)` | Writes a line when each task starts and ends |
 
-To save in a layout of your own or send results elsewhere, implement `Observer` (`started` and `finished`).
+To save in a layout of your own or send results elsewhere, implement `Observer` (`started` and `finished`). So that an `Evaluator` can move to another thread, what you pass to `observe(..)` and `source(..)` must be `Send`. To read results from outside, wrap them in `Arc<Mutex<..>>` rather than `Rc<RefCell<..>>`.
 
 ### Where the data comes from (Source)
 
@@ -317,7 +317,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `Loader::with_cache(path)` sets the cache folder, and `.offline(true)` keeps it off the network.
 - A `Dataset` holds its `repository`, `revision`, `files` (path, SHA-256 and size) and `license`. Record them with the values you measure.
 - The title and the text are joined as MTEB's `corpus_to_str` does, `(title + " " + text).strip()` (`Join::TitleSpaceText`). Leading and trailing white space is removed, ideographic spaces included.
-- Errors are `jmteb_rust::Error`, which implements `std::error::Error`; `?` turns it into a `Box<dyn Error>` or an `anyhow::Error`. The message says which task, split and file it happened in.
+- Errors are `jmteb_rust::Error`, which implements `std::error::Error` and is `Send + Sync`; `?` turns it into a `Box<dyn Error>` or an `anyhow::Error`. The message says which task, split and file it happened in.
+- `error.kind()` tells what happened as an `ErrorKind`, such as `NotCached` (offline and not in the cache), `HashMismatch` (the hash does not match), `Network` (a download failed) and `Retriever` (`index` or `search` failed). The original error, such as the one a `Retriever` returned, is at `error.get_ref()`.
 - `cargo doc --open` shows the API in detail.
 
 ## Using the command

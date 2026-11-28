@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::bail;
-use crate::error::{Context, Result};
+use crate::error::{Context, Error, ErrorKind, Result};
 use crate::task::{FileRef, Task};
 
 /// The environment variable that moves the cache.
@@ -45,7 +45,10 @@ pub fn cache_dir(option: Option<&Path>) -> Result<PathBuf> {
     };
     match base {
         Some(base) => Ok(base.join("jmteb-rust")),
-        None => bail!("Could not find a cache folder. Set {CACHE_ENV} or pass --cache-dir."),
+        None => bail!(
+            Other,
+            "Could not find a cache folder. Set {CACHE_ENV} or pass --cache-dir."
+        ),
     }
 }
 
@@ -92,6 +95,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// How a file was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Origin {
     /// The cache had the file with the expected hash.
     Cache,
@@ -119,6 +123,7 @@ pub fn ensure(
         }
         if offline {
             bail!(
+                HashMismatch,
                 "{}: the cached file has SHA-256 {actual}, not {}. Run without --offline to download it again.",
                 path.display(),
                 file.sha256
@@ -136,6 +141,7 @@ pub fn ensure(
     }
     if offline {
         bail!(
+            NotCached,
             "{} {} is not in the cache ({}). Run without --offline to download it.",
             task.name,
             file.path,
@@ -201,7 +207,7 @@ fn download(url: &str, path: &Path, file: &FileRef) -> Result<()> {
         let read = match reader.read(&mut buffer) {
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error).context(url),
+            Err(error) => return Err(Error::wrap(ErrorKind::Network, url, Box::new(error))),
         };
         if read == 0 {
             break;
@@ -218,6 +224,7 @@ fn download(url: &str, path: &Path, file: &FileRef) -> Result<()> {
     if actual != file.sha256 || size != file.size {
         let _ = fs::remove_file(&partial);
         bail!(
+            HashMismatch,
             "The downloaded file has SHA-256 {actual} and {size} bytes, not {} and {} bytes.",
             file.sha256,
             file.size

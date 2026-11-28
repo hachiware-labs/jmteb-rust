@@ -53,7 +53,7 @@ impl JmtebFiles {
             entry.insert(name.clone(), json!(value));
         }
         let Some(object) = file.as_object_mut() else {
-            bail!("{} is not a JSON object", path.display());
+            bail!(InvalidData, "{} is not a JSON object", path.display());
         };
         object.insert("dataset_revision".into(), json!(result.revision));
         object.insert("task_name".into(), json!(task.name));
@@ -64,7 +64,7 @@ impl JmtebFiles {
         object.insert("evaluation_time".into(), json!(result.evaluation_time));
         let scores = object.entry("scores").or_insert_with(|| json!({}));
         let Some(scores) = scores.as_object_mut() else {
-            bail!("{}: scores is not an object", path.display());
+            bail!(InvalidData, "{}: scores is not an object", path.display());
         };
         scores.insert(result.split.clone(), json!([Value::Object(entry)]));
         write_json(&path, &file)?;
@@ -72,13 +72,21 @@ impl JmtebFiles {
         let summary_path = folder.join("summary.json");
         let mut summary = read_json(&summary_path)?.unwrap_or_else(|| json!({}));
         let Some(summary_object) = summary.as_object_mut() else {
-            bail!("{} is not a JSON object", summary_path.display());
+            bail!(
+                InvalidData,
+                "{} is not a JSON object",
+                summary_path.display()
+            );
         };
         let retrieval = summary_object
             .entry("Retrieval")
             .or_insert_with(|| json!({}));
         let Some(retrieval) = retrieval.as_object_mut() else {
-            bail!("{}: Retrieval is not an object", summary_path.display());
+            bail!(
+                InvalidData,
+                "{}: Retrieval is not an object",
+                summary_path.display()
+            );
         };
         retrieval.insert(
             task.name.clone(),
@@ -113,7 +121,7 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
 
 /// Prints a line when each task starts and ends.
 pub struct Progress {
-    out: Box<dyn Write>,
+    out: Box<dyn Write + Send>,
 }
 
 impl Progress {
@@ -123,7 +131,7 @@ impl Progress {
     }
 
     /// Prints to this writer.
-    pub fn to(out: impl Write + 'static) -> Self {
+    pub fn to(out: impl Write + Send + 'static) -> Self {
         Self { out: Box::new(out) }
     }
 }

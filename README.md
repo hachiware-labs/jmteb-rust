@@ -233,7 +233,7 @@ crates.io に公開したあとは、`jmteb-rust = "0.1"` と `cargo install jmt
 | `JmtebFiles::new(dir)` | JMTEB v2 の `save_path` と同じ形で保存する。`<Task>.json` は MTEB の結果の形で、`scores.<split>[0]` に `main_score`・`ndcg_at_10` などが入る（同じファイルの、ほかの分割の値は残す）。`summary.json` は JMTEB v2 の形で、`Retrieval.<Task>` に `main_metric`・`main_score`（百分率）・`eval_time (s)` が入る（ほかの項目は残す） |
 | `Progress::stderr()`・`Progress::to(writer)` | タスクの始まりと終わりに1行ずつ書く |
 
-自分の形で保存したり、ほかの仕組みへ送ったりするときは、`Observer` を実装します（`started` と `finished`）。
+自分の形で保存したり、ほかの仕組みへ送ったりするときは、`Observer` を実装します（`started` と `finished`）。`Evaluator` をほかのスレッドへ渡せるように、`observe(..)` と `source(..)` に渡す型は `Send` である必要があります。結果を外から読むなら、`Rc<RefCell<..>>` ではなく `Arc<Mutex<..>>` で包んでください。
 
 ### データの出どころ（Source）
 
@@ -317,7 +317,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `Loader::with_cache(path)` でキャッシュの場所を、`.offline(true)` でネットワークを使わないことを指定できます。
 - `Dataset` は `repository`・`revision`・`files`（パス、SHA-256、大きさ）・`license` を持ちます。測った値と一緒に記録するのに使ってください。
 - 題と本文は、MTEB の `corpus_to_str` と同じく `(title + " " + text).strip()` でつなぎます（`Join::TitleSpaceText`）。前後の空白は、全角の空白も含めて除きます。
-- エラーは `jmteb_rust::Error` で、`std::error::Error` を実装しています。`?` で `Box<dyn Error>` や `anyhow::Error` に変えられます。メッセージには、どのタスク・分割・ファイルで起きたかが入ります。
+- エラーは `jmteb_rust::Error` で、`std::error::Error` を実装しています（`Send + Sync`）。`?` で `Box<dyn Error>` や `anyhow::Error` に変えられます。メッセージには、どのタスク・分割・ファイルで起きたかが入ります。
+- `error.kind()` で、何が起きたかを `ErrorKind` で見分けられます。たとえば `NotCached`（オフラインでキャッシュにない）、`HashMismatch`（ハッシュが合わない）、`Network`（取得の失敗）、`Retriever`（`index` や `search` の失敗）です。元のエラー（`Retriever` が返したものなど）は `error.get_ref()` で取り出せます。
 - API の詳細は `cargo doc --open` で読めます。
 
 ## コマンドとして使う

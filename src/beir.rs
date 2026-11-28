@@ -18,7 +18,7 @@ pub fn write(task: &Task, data: &Dataset, output: &Path) -> Result<()> {
     if output.exists() {
         let mut entries = fs::read_dir(output).context(output.display())?;
         if entries.next().is_some() {
-            bail!("{} is not empty.", output.display());
+            bail!(Other, "{} is not empty.", output.display());
         }
     }
     for qrel in &data.qrels {
@@ -26,7 +26,10 @@ pub fn write(task: &Task, data: &Dataset, output: &Path) -> Result<()> {
             .iter()
             .any(|id| id.contains(['\t', '\n', '\r']))
         {
-            bail!("A qrel id holds a tab or a line break: {qrel:?}");
+            bail!(
+                InvalidData,
+                "A qrel id holds a tab or a line break: {qrel:?}"
+            );
         }
     }
     let qrels_dir = output.join("qrels");

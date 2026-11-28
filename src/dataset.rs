@@ -9,7 +9,7 @@ use parquet::record::Field;
 use serde::Serialize;
 
 use crate::bail;
-use crate::error::{Context, Error, Result};
+use crate::error::{Context, Error, ErrorKind, Result};
 use crate::task::{Join, Split, Task};
 
 /// A row of the corpus.
@@ -203,7 +203,7 @@ impl Dataset {
         if problems.is_empty() {
             Ok(())
         } else {
-            Err(Error::new(problems.join("; ")).context(context))
+            Err(Error::new(ErrorKind::InvalidData, problems.join("; ")).context(context))
         }
     }
 }
@@ -241,7 +241,12 @@ fn column<'a>(
             });
         }
     }
-    bail!("{}: no column {}", path.display(), names.join(" or "))
+    bail!(
+        InvalidData,
+        "{}: no column {}",
+        path.display(),
+        names.join(" or ")
+    )
 }
 
 fn string(row: &[(String, Field)], names: &[&str], path: &Path, required: bool) -> Result<String> {
@@ -251,11 +256,17 @@ fn string(row: &[(String, Field)], names: &[&str], path: &Path, required: bool) 
         Some(Field::Long(value)) => Ok(value.to_string()),
         Some(Field::Int(value)) => Ok(value.to_string()),
         Some(other) => bail!(
+            InvalidData,
             "{}: column {} holds {other:?}, not a string",
             path.display(),
             names[0]
         ),
-        None if required => bail!("{}: column {} is null", path.display(), names[0]),
+        None if required => bail!(
+            InvalidData,
+            "{}: column {} is null",
+            path.display(),
+            names[0]
+        ),
         None => Ok(String::new()),
     }
 }
@@ -269,11 +280,17 @@ fn integer(row: &[(String, Field)], names: &[&str], path: &Path) -> Result<i64> 
         Some(Field::Double(value)) if value.fract() == 0.0 => Ok(*value as i64),
         Some(Field::Float(value)) if value.fract() == 0.0 => Ok(*value as i64),
         Some(other) => bail!(
+            InvalidData,
             "{}: column {} holds {other:?}, not an integer",
             path.display(),
             names[0]
         ),
-        None => bail!("{}: column {} is null", path.display(), names[0]),
+        None => bail!(
+            InvalidData,
+            "{}: column {} is null",
+            path.display(),
+            names[0]
+        ),
     }
 }
 
