@@ -204,18 +204,22 @@ How to read them; how to read each task is in [What each task is like](#what-eac
 
 ## Installation
 
-You need Rust 1.94 or later (edition 2024). Until the crate is published on crates.io, install it from GitHub. For evaluation alone, `[dev-dependencies]` is enough.
+You need Rust 1.94 or later (edition 2024). Install it from [crates.io](https://crates.io/crates/jmteb-rust). For evaluation alone, `[dev-dependencies]` is enough.
 
 ```toml
 [dev-dependencies]
-jmteb-rust = { git = "https://github.com/hachiware-labs/jmteb-rust" }
+jmteb-rust = { version = "0.1", default-features = false }
 ```
+
+`default-features = false` leaves out the parts of the command line tool (clap, behind the `cli` feature), which a library does not need.
+
+The command line tool (`jmteb-rust tasks`, `fetch` and `export`) installs with:
 
 ```sh
-cargo install --git https://github.com/hachiware-labs/jmteb-rust
+cargo install jmteb-rust
 ```
 
-Once it is on crates.io, `jmteb-rust = "0.1"` and `cargo install jmteb-rust` will install it.
+To try changes not yet published, install from GitHub (`jmteb-rust = { git = "https://github.com/hachiware-labs/jmteb-rust" }`, `cargo install --git https://github.com/hachiware-labs/jmteb-rust`). The API is documented on [docs.rs](https://docs.rs/jmteb-rust).
 
 ## Evaluator settings
 

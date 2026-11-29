@@ -204,18 +204,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 入れ方
 
-Rust 1.94 以降（edition 2024）が要ります。crates.io に公開するまでは、GitHub から入れてください。評価だけに使うなら、`[dev-dependencies]` に入れれば足ります。
+Rust 1.94 以降（edition 2024）が要ります。[crates.io](https://crates.io/crates/jmteb-rust) から入れます。評価だけに使うなら、`[dev-dependencies]` に入れれば足ります。
 
 ```toml
 [dev-dependencies]
-jmteb-rust = { git = "https://github.com/hachiware-labs/jmteb-rust" }
+jmteb-rust = { version = "0.1", default-features = false }
 ```
+
+`default-features = false` は、コマンドラインツールの部品（`cli` フィーチャーの clap）を外します。ライブラリとして使うだけなら、これらは要りません。
+
+コマンドラインツール（`jmteb-rust tasks`・`fetch`・`export`）は、次で入ります。
 
 ```sh
-cargo install --git https://github.com/hachiware-labs/jmteb-rust
+cargo install jmteb-rust
 ```
 
-crates.io に公開したあとは、`jmteb-rust = "0.1"` と `cargo install jmteb-rust` で入ります。
+公開前の変更を試すときは、GitHub から入れられます（`jmteb-rust = { git = "https://github.com/hachiware-labs/jmteb-rust" }`、`cargo install --git https://github.com/hachiware-labs/jmteb-rust`）。API の説明は [docs.rs](https://docs.rs/jmteb-rust) にあります。
 
 ## Evaluator の設定
 
